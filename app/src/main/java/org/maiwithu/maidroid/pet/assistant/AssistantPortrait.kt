@@ -1,6 +1,7 @@
 package org.maiwithu.maidroid.pet.assistant
 
 import android.content.Context
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
@@ -23,6 +24,16 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
     private var identity = 0L
     private val releaseLater = Runnable { release() }
     private val failedToStart = Runnable { player?.takeUnless { it.ready }?.let(::failed) }
+    private val sway = AssistantSway { value, done ->
+        // 模型按 30fps 绘制。等待脚本返回且经过一个模型帧，再取最新姿态。
+        val stage = checkNotNull(player)
+        val started = SystemClock.uptimeMillis()
+        stage.evaluateJavascript("window.sway($value)") {
+            if (visible && player === stage) {
+                postDelayed({ done() }, (started + 33 - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            }
+        }
+    }
 
     init {
         isClickable = true
@@ -42,7 +53,7 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
         val scale = (space / pivotY.coerceAtLeast(1f)).coerceIn(0f, 1f)
         scaleX = scale
         scaleY = scale
-        if (visible && player?.ready == true) player?.evaluateJavascript("window.sway($pressure)", null)
+        if (visible && player?.ready == true) sway.offer(pressure)
     }
 
     fun enter() {
@@ -85,6 +96,7 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
 
     private fun show(stage: AssistantStage) {
         if (player !== stage || !visible) return
+        sway.reset()
         removeCallbacks(failedToStart)
         visibility = View.VISIBLE
         animate().cancel()
@@ -106,6 +118,7 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
     }
 
     fun stop(destroy: Boolean) {
+        sway.reset()
         visible = false
         loading?.cancel()
         removeCallbacks(failedToStart)
@@ -121,6 +134,7 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
     }
 
     private fun release() {
+        sway.reset()
         removeCallbacks(failedToStart)
         val stage = player ?: return
         player = null

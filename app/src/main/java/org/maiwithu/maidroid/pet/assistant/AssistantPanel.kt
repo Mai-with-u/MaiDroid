@@ -198,8 +198,6 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
         val y = spring.card * density
         val pressure = ((spring.body - spring.card) / 52f).coerceIn(-1f, 1f)
         assembly.translationY = y
-        glass.lift = (-spring.card / travel.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        glass.inertia = pressure
         portrait.follow(pressure, assembly.y + sheet.top - paddingTop)
     }
 
@@ -230,6 +228,8 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
                     y >= 0 && y <= sheet.height && (y < dp(70) ||
                         (!scroll.canScrollVertically(1) && !scroll.canScrollVertically(-1) && y < sheet.height - dp(76)))
                 ) {
+                    // 及时接收整段拖动，避免连续重抓时触摸批次跟着渲染帧一起等待。
+                    requestUnbufferedDispatch(event)
                     tracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 }
             }
@@ -248,7 +248,7 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
     private fun drag(event: MotionEvent) {
         tracker?.addMovement(event)
         spring.move((event.y - startY) / density)
-        applyLift()
+        // 高频触摸只记位置，等下一次 vsync 统一移动卡片和角色。
         animateSpring()
     }
 
@@ -278,8 +278,6 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
         previousFrame = 0L
         recycleTracker()
         spring.reset()
-        glass.lift = 0f
-        glass.inertia = 0f
         assembly.translationY = 0f
         portrait.scaleX = 1f
         portrait.scaleY = 1f

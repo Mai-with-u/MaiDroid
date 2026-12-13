@@ -2,7 +2,8 @@
 (async () => {
   const app = new PIXI.Application({
     view: document.querySelector('canvas'), backgroundAlpha: 0, autoStart: false,
-    autoDensity: true, resolution: Math.min(devicePixelRatio, 2), antialias: true
+    // 拖动时还要合成整张透明图层，限制离屏像素并避免额外的多重采样缓冲。
+    autoDensity: true, resolution: Math.min(devicePixelRatio, 1.6), antialias: false
   });
   const labels = await fetch('labels.json').then(r => r.ok ? r.json() : {}).catch(() => ({}));
   const model = await PIXI.live2d.Live2DModel.from('model.model3.json', {
