@@ -15,7 +15,9 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -51,6 +53,45 @@ internal class DesktopPetManager(
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<DesktopPetUiState> = _state.asStateFlow()
+
+    // 只转发桌宠主人会话的新回复，助理重新唤起时不重播历史消息。
+    private val replies = MutableSharedFlow<PetReply>(extraBufferCapacity = 16)
+    val assistantReplies = replies.asSharedFlow()
+
+    /** 仅临时启动已配置的桌宠。收起时不停止用户原本开启或后来重连的桌宠。 */
+    fun openForAssistant(): () -> Unit {
+        val before = state.value
+        val temporary = !before.desiredEnabled && !settings.userExited &&
+            DesktopPetProtocol.isValidBotId(settings.desktopPetBotId)
+        if (temporary) startOnMain()
+        val generation = launchNonce
+        val hidden = before.overlayActive && !before.overlayVisible
+        if (hidden) toggleVisibility()
+        return {
+            if (generation == launchNonce) {
+                if (temporary) stop()
+                else if (hidden && state.value.overlayVisible) toggleVisibility()
+            }
+        }
+    }
+
+    /** 截图仅随用户选中的这一条图文请求发送，远端主动读屏仍然禁用。 */
+    fun askFromAssistant(botId: String, question: String, jpeg: String?, complete: (String?) -> Unit) {
+        if (!state.value.connected || state.value.selectedBotId != botId) {
+            complete("桌宠连接已变化，请重新唤起")
+            return
+        }
+        val id = bridge.generateHexId()
+        val images = JSONArray()
+        if (jpeg != null) {
+            images.put(JSONObject().put("base64", jpeg).put("mime_type", "image/jpeg").put("name", "screen.jpg"))
+        }
+        val body = JSONObject().put("text", question).put("images", images)
+        bridge.request("POST", "/chat/$id", body) { data, error ->
+            val accepted = data is JSONObject && data.optBoolean("accepted") && data.optString("request_id") == id
+            complete(error ?: if (accepted) null else "桌宠未确认收件，请查看聊天记录")
+        }
+    }
 
     private var overlayHost: PetOverlayHost? = null
     private var authenticated = false
@@ -605,7 +646,13 @@ internal class DesktopPetManager(
         }
         if (overlayHost == null) {
             _state.update { it.copy(statusText = "正在启动悬浮桌宠窗口…") }
-            launcher.startOverlay(appContext)
+            try {
+                launcher.startOverlay(appContext)
+            } catch (e: IllegalStateException) {
+                // 部分系统会限制从助理会话启动悬浮窗前台服务。
+                val message = "系统限制了后台启动，请先在扩展组件中开启悬浮桌宠"
+                _state.update { it.copy(phase = DesktopPetPhase.Error, statusText = message, lastError = message) }
+            }
         } else {
             startTransportIfReady()
         }
@@ -676,6 +723,16 @@ internal class DesktopPetManager(
             if (effectiveVisible) pet.onResume() else pet.onPause()
             action = JSONObject().put("type", "visibility").put("visible", effectiveVisible)
         }
+        if (type == "reply" && state.value.connected) {
+            val parts = action.optJSONArray("parts")
+            val text = buildString {
+                for (index in 0 until (parts?.length() ?: 0)) {
+                    val part = parts?.optJSONObject(index) ?: continue
+                    if (part.optString("kind") == "text") append(part.optString("text"))
+                }
+            }
+            replies.tryEmit(PetReply(state.value.selectedBotId, action.optString("message_id"), text.trim()))
+        }
         val target = if (type == "exploration_tasks" && action.optString("request_id").startsWith("records:")) {
             bridge.recordsView
         } else {
@@ -705,6 +762,8 @@ internal class DesktopPetManager(
         }
     }
 }
+
+internal data class PetReply(val botId: String, val messageId: String, val text: String)
 
 /** 仅当悬浮窗处于显示状态且设备屏幕处于亮屏交互状态时，才保持桌宠前景动画渲染。 */
 internal fun computeEffectivePetVisibility(

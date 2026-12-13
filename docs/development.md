@@ -60,6 +60,7 @@ Windows PowerShell 用 `.\gradlew.bat`。`./gradlew check` 还会跑 `checkUtf8E
 | `oobe/OobeSetupStateTest` | 安装卡片按顺序判断完成 |
 | `oobe/OobeAutoRetryTest` | OOBE 失败后的自动重试：断网时等网络回来、其他网络错误隔一阵重试两次、重试解决不了的交给用户 |
 | `pet/DesktopPetProtocolTest`、`pet/PetAssetResolverTest`、`pet/PetFlingPhysicsTest` | 悬浮桌宠 URL/Origin 校验、缩放夹紧与拖拽载荷、音频/媒体 HTTP `Range` 分段解析、屏幕滑行物理速度估算与撞墙果冻回弹模型 |
+| `pet/AssistantConversationTest` | 系统助理单次截图授权、取消与会话回收、乱序收件确认、打断及回复去重 |
 | `platform/qq/QqCustomSourceTest` | QQ 协议端自定义来源解析：校验 `.zip`/`.tar.gz`/`.tgz` 直链、`www.github.com` 归一化、仓库基础地址与锁定 tag |
 | `platform/qq/SnowLumaAdapterConfigTest` | SnowLuma 适配器配置迁移与安装防锁：识别 MaiBot 生成的配置、按多实例目录安装并串行防并发踩锁、启用并连本机 OneBot、搬旧配置跳过多行值、MaiBot 版本门槛、OneBot token 共用 |
 | `platform/napcat/NapCatQrCodeRefreshTest` | 二维码自动换码策略 |
