@@ -14,7 +14,6 @@ import android.service.voice.VoiceInteractionSessionService
 import android.util.Base64
 import android.view.ContextThemeWrapper
 import android.view.View
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
@@ -56,10 +55,8 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
     }
 
     override fun onCreateContentView(): View {
-        window?.window?.let {
-            it.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            owner.install(it.decorView)
-        }
+        // 允许用户正常截取助理界面。「附上本屏」仍由系统提供并由用户逐次确认。
+        window?.window?.let { owner.install(it.decorView) }
         panel = AssistantPanel(ContextThemeWrapper(context, android.R.style.Theme_Material_NoActionBar), ::fold)
         panel.mic.setOnClickListener { active?.toggleMic() }
         panel.screen.setOnClickListener { active?.toggleScreen() }

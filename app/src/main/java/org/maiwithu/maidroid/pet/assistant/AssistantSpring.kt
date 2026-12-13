@@ -14,12 +14,10 @@ internal class AssistantSpring {
     private var top = 0f
     private var speed = 0f
     private var bodySpeed = 0f
-    private var target = 0f
     private var origin = 0f
 
     fun resize(travel: Float) {
         top = -travel.coerceAtLeast(0f)
-        target = target.coerceIn(top, 0f)
         if (!dragging) card = card.coerceIn(top - 18f, 36f)
     }
 
@@ -38,8 +36,8 @@ internal class AssistantSpring {
 
     fun release(velocity: Float) {
         dragging = false
+        // 松手速度只影响回弹过程。布局底部始终是原点，键盘改变高度也能归位。
         speed = velocity.coerceIn(-2100f, 2100f)
-        target = (card + speed * .088f).coerceIn(top, 0f)
     }
 
     fun reset() {
@@ -48,7 +46,6 @@ internal class AssistantSpring {
         dragging = false
         speed = 0f
         bodySpeed = 0f
-        target = 0f
     }
 
     /** 固定上限的小步积分，低帧率下避免弹簧发散。 */
@@ -57,7 +54,7 @@ internal class AssistantSpring {
         while (remaining > 0f) {
             val dt = min(remaining, 1f / 120)
             if (!dragging) {
-                speed += ((target - card) * 420 - speed * 32) * dt
+                speed -= (card * 320 + speed * 25) * dt
                 card = (card + speed * dt).coerceIn(top - 24f, 40f)
             }
             bodySpeed += ((card - body) * 315 - bodySpeed * 19) * dt
@@ -65,8 +62,8 @@ internal class AssistantSpring {
             remaining -= dt
         }
         if (abs(bodySpeed) > .4f || abs(body - card) > .08f) return true
-        if (!dragging && (abs(speed) > .4f || abs(target - card) > .08f)) return true
-        if (!dragging) card = target
+        if (!dragging && (abs(speed) > .4f || abs(card) > .08f)) return true
+        if (!dragging) card = 0f
         body = card
         speed = 0f
         bodySpeed = 0f

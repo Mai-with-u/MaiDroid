@@ -22,26 +22,46 @@ class AssistantSpringTest {
             if (spring.body < spring.card) overshoot = true
         }
         assertTrue(overshoot)
-        assertEquals(-140f, spring.card, .01f)
+        assertEquals(0f, spring.card, .01f)
         assertEquals(spring.card, spring.body, .01f)
         assertFalse(spring.advance(.016f))
     }
 
-    @Test fun releaseProjectsVelocityAndRecoversAfterViewportShrinks() {
+    @Test fun flingKeepsMomentumButReturnsHomeEvenWhenViewportShrinks() {
         spring.grab()
         spring.move(-95f)
         spring.release(-1000f)
-        repeat(200) { spring.advance(.008f) }
-        assertEquals(-183f, spring.card, .1f)
+        spring.advance(.008f)
+        assertTrue(spring.card < -95f)
         spring.resize(52f)
         repeat(90) { spring.advance(.064f) }
-        assertEquals(-52f, spring.card, .01f)
+        assertEquals(0f, spring.card, 0f)
         spring.grab()
         spring.move(500f)
         assertTrue(spring.card in 0f..48f)
         spring.release(5200f)
         repeat(90) { spring.advance(.064f) }
+        assertEquals(0f, spring.card, 0f)
         assertEquals(0f, spring.body, .01f)
+    }
+
+    @Test fun longHoldAndInterruptedBounceReturnToTheSameRestingEdge() {
+        for (distance in listOf(-300f, -60f, 160f)) {
+            spring.grab()
+            spring.move(distance)
+            val held = spring.card
+            repeat(120) { spring.advance(.016f) }
+            assertEquals(held, spring.card, 0f)
+            spring.release(0f)
+            spring.advance(.032f)
+            spring.grab()
+            spring.move(-38f)
+            spring.release(-1800f)
+            repeat(160) { spring.advance(.010f) }
+            assertFalse(spring.advance(.016f))
+            assertEquals(0f, spring.card, 0f)
+            assertEquals(0f, spring.body, 0f)
+        }
     }
 
     @Test fun abruptDirectionChangeAndDismissDoNotLeaveMotionForNextShow() {

@@ -1,8 +1,7 @@
 package org.maiwithu.maidroid.pet.assistant
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Path
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
@@ -12,10 +11,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** 仅允许角色前臂越过玻璃上沿，避免身体遮住拖动把手和输入区。 */
 internal class AssistantPortrait(context: Context) : FrameLayout(context) {
-    private val rim = Path()
     private var player: AssistantStage? = null
     private var loading: Job? = null
     private var visible = false
@@ -31,38 +30,19 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
         visibility = View.INVISIBLE
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        val edge = h - overlap(h)
-        rim.reset()
-        rim.moveTo(0f, 0f)
-        rim.lineTo(w.toFloat(), 0f)
-        rim.lineTo(w.toFloat(), h.toFloat())
-        rim.lineTo(w * .66f, h.toFloat())
-        rim.lineTo(w * .66f, edge)
-        rim.lineTo(w * .34f, edge)
-        rim.lineTo(w * .34f, h.toFloat())
-        rim.lineTo(0f, h.toFloat())
-        rim.close()
-    }
+    // 让衣袖沿完整直边压住玻璃，留出把手上方的空隙。舞台无需接收网页触摸。
+    fun overlap(h: Int) = minOf(h * .022f, resources.displayMetrics.density * 9).roundToInt()
 
-    fun overlap(h: Int) = h * 0.032f
+    override fun onInterceptTouchEvent(event: MotionEvent) = true
 
     /** 原生侧锁住支点，模型内部按同一惯性驱动身体、发梢和视线。 */
-    fun follow(displacement: Float, pressure: Float, space: Float) {
-        translationY = displacement
+    fun follow(pressure: Float, space: Float) {
         pivotX = width / 2f
-        pivotY = height - overlap(height)
+        pivotY = (height - overlap(height)).toFloat()
         val scale = (space / pivotY.coerceAtLeast(1f)).coerceIn(0f, 1f)
         scaleX = scale
         scaleY = scale
         if (visible && player?.ready == true) player?.evaluateJavascript("window.sway($pressure)", null)
-    }
-
-    override fun dispatchDraw(canvas: Canvas) {
-        val save = canvas.save()
-        canvas.clipPath(rim)
-        super.dispatchDraw(canvas)
-        canvas.restoreToCount(save)
     }
 
     fun enter() {
