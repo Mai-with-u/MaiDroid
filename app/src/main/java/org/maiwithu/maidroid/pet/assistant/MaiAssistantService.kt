@@ -56,7 +56,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
 
     override fun onCreateContentView(): View {
         window?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        panel = AssistantPanel(ContextThemeWrapper(context, android.R.style.Theme_Material_NoActionBar), ::dismiss)
+        panel = AssistantPanel(ContextThemeWrapper(context, android.R.style.Theme_Material_NoActionBar), ::fold)
         panel.mic.setOnClickListener { active?.toggleMic() }
         panel.screen.setOnClickListener { active?.toggleScreen() }
         panel.send.setOnClickListener { active?.submit(panel.question.text.toString()) }
@@ -80,6 +80,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
         }
         val conversation = Conversation(showFlags and SHOW_WITH_SCREENSHOT != 0)
         active = conversation
+        panel.enter()
         // 等系统窗口可见再启动识别，避免冷启动时后台录音。
         panel.post { if (active === conversation) conversation.start() }
     }
@@ -99,13 +100,23 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
         hide()
     }
 
+    // 主动收起先停录音，锁屏、熄屏与系统回收则无需等退场动画。
+    private fun fold() {
+        closeConversation()
+        panel.leave { if (active == null) hide() }
+    }
+
+    override fun onBackPressed() = fold()
+
     override fun onHide() {
         closeConversation()
+        if (::panel.isInitialized) panel.stop()
         super.onHide()
     }
 
     override fun onDestroy() {
         closeConversation()
+        if (::panel.isInitialized) panel.stop(destroy = true)
         context.unregisterReceiver(screenOff)
         super.onDestroy()
     }
@@ -181,6 +192,11 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             panel.question.isEnabled = enabled && !busy
             panel.send.isEnabled = enabled && !busy
             panel.mic.text = if (busy) "打断" else if (listening) "暂停" else "说话"
+            panel.pose(when {
+                busy -> "thinking"
+                listening -> "listening"
+                else -> "idle"
+            })
         }
 
         fun toggleMic() {
@@ -191,6 +207,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             if (busy) return
             voice = false
             idle("打字提问，或点「说话」")
+            panel.pose("typing")
         }
 
         private fun idle(status: String) {
@@ -216,6 +233,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             audio?.listen(
                 partial = { if (it.isNotEmpty()) panel.status.text = it },
                 result = ::submit,
+                volume = panel::volume,
                 error = { voice = false; idle(it) }
             )
         }
@@ -272,6 +290,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
                 if (audio?.speaking != true) resumeAfterReply()
                 return
             }
+            panel.pose("speaking")
             audio?.speak(reply.text) { success ->
                 if (success) resumeAfterReply() else idle("无法朗读，请检查系统中文语音合成服务")
             }

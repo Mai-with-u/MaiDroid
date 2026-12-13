@@ -57,7 +57,7 @@ internal class AssistantSpeech(private val context: Context) {
         if (result != TextToSpeech.SUCCESS) complete(id, false)
     }
 
-    fun listen(partial: (String) -> Unit, result: (String) -> Unit, error: (String) -> Unit) {
+    fun listen(partial: (String) -> Unit, result: (String) -> Unit, volume: (Float) -> Unit, error: (String) -> Unit) {
         stop()
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return error("请在悬浮桌宠设置中授权麦克风，或打字提问")
@@ -71,7 +71,9 @@ internal class AssistantSpeech(private val context: Context) {
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                if (input === recognizer) volume(rmsdB)
+            }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = Unit
             override fun onEvent(eventType: Int, params: Bundle?) = Unit

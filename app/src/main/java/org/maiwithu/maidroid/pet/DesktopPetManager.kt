@@ -58,19 +58,22 @@ internal class DesktopPetManager(
     private val replies = MutableSharedFlow<PetReply>(extraBufferCapacity = 16)
     val assistantReplies = replies.asSharedFlow()
 
-    /** 仅临时启动已配置的桌宠。收起时不停止用户原本开启或后来重连的桌宠。 */
+    private var assistantVisible = false
+
+    /** 助理占用前景时仅保留桌宠通信，避免小桌宠和大模型叠在一起。 */
     fun openForAssistant(): () -> Unit {
         val before = state.value
         val temporary = !before.desiredEnabled && !settings.userExited &&
             DesktopPetProtocol.isValidBotId(settings.desktopPetBotId)
         if (temporary) startOnMain()
         val generation = launchNonce
-        val hidden = before.overlayActive && !before.overlayVisible
-        if (hidden) toggleVisibility()
+        assistantVisible = true
+        overlayHost?.setOverlayVisible(false)
         return {
+            assistantVisible = false
             if (generation == launchNonce) {
                 if (temporary) stop()
-                else if (hidden && state.value.overlayVisible) toggleVisibility()
+                else applyPetRenderVisibility()
             }
         }
     }
@@ -265,6 +268,7 @@ internal class DesktopPetManager(
 
     private fun stopOnMain(resetStatus: Boolean) {
         launchNonce += 1
+        assistantVisible = false
         authenticated = false
         petReady = false
         currentConfigState = null
@@ -370,7 +374,7 @@ internal class DesktopPetManager(
             overlayVisible = _state.value.overlayVisible,
             screenInteractive = screenInteractive
         )
-        host.setOverlayVisible(effectiveVisible)
+        host.setOverlayVisible(effectiveVisible && !assistantVisible)
         // 严格只暂停桌宠展示层 petView，绝不能调用 WebView.pauseTimers()，避免冻结后台 authView 的 WS 心跳。
         if (effectiveVisible) {
             pet.onResume()
@@ -435,6 +439,7 @@ internal class DesktopPetManager(
         }.getOrDefault(true)
         screenInteractive = interactiveNow
         _state.update { it.copy(overlayActive = true, overlayVisible = true) }
+        if (assistantVisible) host.setOverlayVisible(false)
         if (!interactiveNow) {
             host.setOverlayVisible(false)
             pet.onPause()
@@ -459,7 +464,7 @@ internal class DesktopPetManager(
     }
 
     internal fun onRecordsVisibilityChanged(showingRecords: Boolean) {
-        overlayHost?.setOverlayVisible(!showingRecords)
+        overlayHost?.setOverlayVisible(!showingRecords && !assistantVisible)
     }
 
     internal fun clearRecordsWebView(view: PetWebView?) {
@@ -718,8 +723,8 @@ internal class DesktopPetManager(
         if (type == "hide" || type == "show") {
             val show = type == "show"
             val effectiveVisible = computeEffectivePetVisibility(show, screenInteractive)
-            host.setOverlayVisible(effectiveVisible)
-            _state.update { it.copy(overlayVisible = show) }
+            host.setOverlayVisible(effectiveVisible && !assistantVisible)
+            if (!assistantVisible) _state.update { it.copy(overlayVisible = show) }
             if (effectiveVisible) pet.onResume() else pet.onPause()
             action = JSONObject().put("type", "visibility").put("visible", effectiveVisible)
         }
