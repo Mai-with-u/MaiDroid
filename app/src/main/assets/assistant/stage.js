@@ -25,7 +25,7 @@
     if (ids.has(id)) core.setParameterValueById(id, value);
   };
 
-  // 按实际可见网格取景，去掉画布空白。长身模型截取上半身，短身模型保留完整轮廓。
+  // 近景保留头顶和肩线，长身模型将胸口落在窗沿下方。
   const mesh = core.getModel().drawables;
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
   for (let i = 0; i < mesh.count; ++i) {
@@ -37,19 +37,23 @@
     bottom = Math.max(bottom, b.y + b.height);
   }
   if (!(right > left && bottom > top)) throw Error('empty');
+  let baseline = 0;
   function fit() {
     const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
     app.renderer.resize(w, h);
-    const scale = Math.min(w * 0.84 / (right - left), h * 1.86 / (bottom - top));
+    const scale = Math.min(w * 1.28 / (right - left), h * 2.58 / (bottom - top));
     model.scale.set(scale);
-    model.position.set(w / 2 - (left + right) * scale / 2,
-      Math.max(h * 0.055 - top * scale, h - bottom * scale));
+    baseline = Math.max(h * 0.065 - top * scale, h - bottom * scale);
+    model.position.set(w / 2 - (left + right) * scale / 2, baseline);
   }
   fit();
   window.addEventListener('resize', fit);
 
   let state = 'idle', attached = false, start = 0, last = 0, raf = 0;
   let look = 0, mouth = 0, tilt = 0, hand = 0, t = 0;
+  let inertia = 0, load = 0, lid = 1;
+  // 原生侧只传入角色和卡片之间的相对位移，抬升时身体下沉，急停后轻微反弹。
+  window.sway = amount => { load = Math.max(-1, Math.min(1, amount)); };
   const pulse = (x, a, b) => Math.exp(-Math.pow((x - a) / b, 2));
   const sin = Math.sin;
   // 在物理解算前送入头部和躯干姿态，让发梢、饰品自然滞后。眼睛先看窗口，再低头。
@@ -57,18 +61,21 @@
     const nod = pulse(t, 0.47, 0.20);
     const speaking = state === 'speaking';
     channel('ParamAngleX', -0.12 * look + 0.07 * sin(t * 1.7));
-    channel('ParamAngleY', -0.79 * look - 0.21 * nod + 0.05 * sin(t * 2.8));
-    channel('ParamAngleZ', tilt + 0.045 * sin(t * 1.8));
-    channel('ParamBodyAngleY', -0.20 * look - 0.24 * nod);
+    channel('ParamAngleY', -0.58 * look - 0.21 * nod + 0.05 * sin(t * 2.8) - inertia * .38);
+    channel('ParamAngleZ', tilt + 0.045 * sin(t * 1.8) + inertia * .15);
+    channel('ParamBodyAngleY', -0.20 * look - 0.24 * nod - inertia * .55);
     channel('ParamBodyAngleZ', tilt * 0.55);
     channel(names.get('前倾'), 0.44 * look + 0.18 * nod);
-    channel('ParamEyeBallY', -0.64 * look - 0.24 * pulse(t, 0.23, 0.17));
-    channel('ParamEyeBallX', (attached ? -0.42 : 0.055 * sin(t * 2.4)) * look);
+    channel('ParamEyeBallY', .13 - 0.68 * look - 0.24 * pulse(t, 0.23, 0.17));
+    channel('ParamEyeBallX', (attached ? -0.42 : .1) * look + .095 * pulse(t % 5.2, 3, .28));
     const blink = 1 - Math.max(pulse(t, 0.54, 0.067), pulse(t % 4.7, 3.6, 0.078), pulse(t % 8, 6.1, 0.06));
-    absolute('ParamEyeLOpen', blink);
-    absolute('ParamEyeROpen', blink);
+    lid = blink * (.66 + .13 * look + .18 * Math.abs(inertia) + .06 * sin(1.4*t));
+    absolute('ParamEyeLOpen', lid);
+    absolute('ParamEyeROpen', lid * .95);
+    channel('ParamBrowLY', .3 - .2 * look);
+    channel('ParamBrowRY', -.17);
     absolute('ParamMouthOpenY', mouth);
-    channel('ParamMouthForm', speaking ? 0.58 : 0.25);
+    channel('ParamMouthForm', speaking ? 0.64 : .94 - .45 * look);
   });
   // 部分模型把手臂设为物理输出，在解算之后叠加扶边的短动作，不切换用户的自定义表情。
   rig.on('beforeModelUpdate', () => {
@@ -90,9 +97,11 @@
     last = now;
     t = (now - start) / 1000;
     const follow = 1 - Math.exp(-dt / 135);
+    inertia += (load - inertia) * (1 - Math.exp(-dt / 46));
+    model.y = baseline + inertia * innerHeight * .048;
     const down = attached || state === 'thinking' || state === 'typing';
     look += ((down ? 0.94 : 0.78 * pulse(t, 0.45, 0.35)) - look) * follow;
-    tilt += ((state === 'listening' ? -0.22 : down ? 0.14 : 0) - tilt) * follow;
+    tilt += ((down ? -.08 : -.34) - tilt) * follow;
     hand = pulse(t, 0.62, 0.42) + 0.13 * look;
     mouth = state === 'speaking' ? 0.09 + 0.67 * Math.abs(sin(13*t) * sin(7*t)) : 0;
     model.update(dt);
@@ -101,6 +110,7 @@
   window.pose = (next, sharing) => { state = next; attached = sharing; };
   window.play = () => {
     cancelAnimationFrame(raf);
+    load = inertia = look = 0;
     start = last = performance.now();
     raf = requestAnimationFrame(frame);
     fit();

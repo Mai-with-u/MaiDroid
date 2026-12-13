@@ -10,7 +10,10 @@ import android.graphics.drawable.RippleDrawable
 import android.content.res.ColorStateList
 import android.text.InputFilter
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -24,16 +27,35 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.RequiresApi
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 系统助理窗口没有 Activity 的 Compose 生命周期，使用独立的底部对话面板。 */
+/** 玻璃背景跟随卡片，原生输入层独立接管键盘和长消息滚动。 */
 @RequiresApi(31)
 internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayout(context) {
     private val accent = Color.rgb(255, 190, 146)
     private val glow = AssistantRipple(context)
     private val meter = AssistantMeter(context)
     private val portrait = AssistantPortrait(context)
-    private val sheet = ScrollView(context)
+    private val glass = AssistantGlass(context)
+    private val scroll = ScrollView(context)
+    private val sheet = object : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val handle = dp(22)
+            val available = (MeasureSpec.getSize(heightMeasureSpec) - handle).coerceAtLeast(1)
+            scroll.measure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST))
+            val h = scroll.measuredHeight + handle
+            glass.view.measure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+            setMeasuredDimension(scroll.measuredWidth, h)
+        }
+    }
+    private val spring = AssistantSpring()
+    private val density = resources.displayMetrics.density
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var tracker: VelocityTracker? = null
+    private var startY = 0f
+    private var previousFrame = 0L
+    private var travel = 0f
     private var sharing = false
     private var closing = false
     private val title = label("麦麦", 20f).apply { setTypeface(null, Typeface.BOLD) }
@@ -97,7 +119,7 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
-            setPadding(dp(18), dp(14), dp(18), dp(16))
+            setPadding(dp(18), dp(1), dp(18), dp(16))
             addView(row().apply {
                 addView(meter, dp(30), dp(28))
                 addView(title.apply { setPadding(dp(8), 0, dp(10), 0) })
@@ -127,13 +149,11 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         }
         addView(sheet.apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFB403342.toInt(), 0xFA242135.toInt(), 0xFB1E2234.toInt())).apply {
-                cornerRadius = dp(30).toFloat()
-                setStroke(dp(1), 0x61FFE0BC)
-            }
-            clipToOutline = true
-            addView(body, MATCH_PARENT, WRAP_CONTENT)
+            isClickable = true
+            clipChildren = false
+            addView(glass.view, MATCH_PARENT, MATCH_PARENT)
+            scroll.addView(body, MATCH_PARENT, WRAP_CONTENT)
+            addView(scroll, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(22) })
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         addView(portrait, LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
@@ -146,7 +166,7 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
         glow.measure(exact(measuredWidth), exact(measuredHeight))
         sheet.measure(exact(w), MeasureSpec.makeMeasureSpec(minOf(h, maxOf(dp(260), h * 54 / 100)), MeasureSpec.AT_MOST))
         val space = (h - sheet.measuredHeight).coerceAtLeast(1)
-        portrait.measure(exact(w), exact(minOf(space, (w * .94f).roundToInt())))
+        portrait.measure(exact(w), exact(minOf(space, (w * 1.08f).roundToInt())))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -156,6 +176,103 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
         sheet.layout(x, y - sheet.measuredHeight, x + sheet.measuredWidth, y)
         val edge = sheet.top + portrait.overlap(portrait.measuredHeight).roundToInt()
         portrait.layout(x, edge - portrait.measuredHeight, x + sheet.measuredWidth, edge)
+        travel = ((sheet.top - paddingTop) * .57f / density).coerceAtLeast(0f)
+        spring.resize(travel)
+        if (spring.card != 0f || spring.dragging) {
+            applyLift()
+            animateSpring()
+        }
+    }
+
+    private fun applyLift() {
+        val y = spring.card * density
+        val pressure = ((spring.body - spring.card) / 52f).coerceIn(-1f, 1f)
+        sheet.translationY = y
+        glass.lift = (-spring.card / travel.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        glass.inertia = pressure
+        portrait.follow(y, pressure, sheet.y - paddingTop)
+    }
+
+    private val motion = object : Runnable {
+        override fun run() {
+            val now = System.nanoTime()
+            val moving = spring.advance((now - previousFrame) * 1e-9f)
+            previousFrame = now
+            applyLift()
+            if (moving) postOnAnimation(this) else previousFrame = 0L
+        }
+    }
+
+    private fun animateSpring() {
+        if (previousFrame != 0L) return
+        previousFrame = System.nanoTime()
+        postOnAnimation(motion)
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                recycleTracker()
+                startY = event.y
+                val y = startY - sheet.y
+                // 有长回复时让正文优先滚动；把手和标题区始终可以拖动。
+                if (!closing && event.x >= sheet.x && event.x <= sheet.x + sheet.width &&
+                    y >= 0 && y <= sheet.height && (y < dp(70) ||
+                        (!scroll.canScrollVertically(1) && !scroll.canScrollVertically(-1) && y < sheet.height - dp(76)))
+                ) {
+                    tracker = VelocityTracker.obtain().also { it.addMovement(event) }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> if (tracker != null && abs(event.y - startY) > slop) {
+                sheet.animate().cancel()
+                sheet.alpha = 1f
+                spring.grab()
+                drag(event)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_DOWN -> recycleTracker()
+        }
+        return false
+    }
+
+    private fun drag(event: MotionEvent) {
+        tracker?.addMovement(event)
+        spring.move((event.y - startY) / density)
+        applyLift()
+        animateSpring()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!spring.dragging) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> drag(event)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                tracker?.addMovement(event)
+                tracker?.computeCurrentVelocity(1000)
+                val speed = if (event.actionMasked == MotionEvent.ACTION_UP) tracker?.yVelocity ?: 0f else 0f
+                spring.release(speed / density)
+                recycleTracker()
+                animateSpring()
+            }
+        }
+        return true
+    }
+
+    private fun recycleTracker() {
+        tracker?.recycle()
+        tracker = null
+    }
+
+    private fun resetMotion() {
+        removeCallbacks(motion)
+        previousFrame = 0L
+        recycleTracker()
+        spring.reset()
+        glass.lift = 0f
+        glass.inertia = 0f
+        portrait.translationY = 0f
+        portrait.scaleX = 1f
+        portrait.scaleY = 1f
     }
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
@@ -174,7 +291,8 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
         alpha = 1f
         translationY = 0f
         sheet.animate().cancel()
-        sheet.scrollTo(0, 0)
+        resetMotion()
+        scroll.scrollTo(0, 0)
         sheet.translationY = dp(320).toFloat()
         sheet.alpha = 0f
         glow.start()
@@ -191,11 +309,13 @@ internal class AssistantPanel(context: Context, dismiss: () -> Unit) : FrameLayo
     }
 
     fun stop(destroy: Boolean = false) {
+        resetMotion()
         animate().cancel()
         sheet.animate().cancel()
         glow.stop()
         meter.state = "idle"
         portrait.stop(destroy)
+        if (destroy) glass.view.disposeComposition()
     }
 
     fun volume(db: Float) { meter.level = ((db + 2) / 12f).coerceIn(0f, 1f) }

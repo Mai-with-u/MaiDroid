@@ -13,7 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 角色画布底部只让两侧指尖越过卡片上沿，身体始终藏在卡片后面。 */
+/** 仅允许角色前臂越过玻璃上沿，避免身体遮住拖动把手和输入区。 */
 internal class AssistantPortrait(context: Context) : FrameLayout(context) {
     private val rim = Path()
     private var player: AssistantStage? = null
@@ -37,15 +37,26 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
         rim.moveTo(0f, 0f)
         rim.lineTo(w.toFloat(), 0f)
         rim.lineTo(w.toFloat(), h.toFloat())
-        rim.lineTo(w * .78f, h.toFloat())
-        rim.lineTo(w * .78f, edge)
-        rim.lineTo(w * .22f, edge)
-        rim.lineTo(w * .22f, h.toFloat())
+        rim.lineTo(w * .66f, h.toFloat())
+        rim.lineTo(w * .66f, edge)
+        rim.lineTo(w * .34f, edge)
+        rim.lineTo(w * .34f, h.toFloat())
         rim.lineTo(0f, h.toFloat())
         rim.close()
     }
 
-    fun overlap(h: Int) = h * 0.038f
+    fun overlap(h: Int) = h * 0.032f
+
+    /** 原生侧锁住支点，模型内部按同一惯性驱动身体、发梢和视线。 */
+    fun follow(displacement: Float, pressure: Float, space: Float) {
+        translationY = displacement
+        pivotX = width / 2f
+        pivotY = height - overlap(height)
+        val scale = (space / pivotY.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        scaleX = scale
+        scaleY = scale
+        if (visible && player?.ready == true) player?.evaluateJavascript("window.sway($pressure)", null)
+    }
 
     override fun dispatchDraw(canvas: Canvas) {
         val save = canvas.save()
@@ -99,8 +110,9 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
         animate().cancel()
         stage.evaluateJavascript("window.pose('$state',$attached);window.play()", null)
         alpha = 0f
-        translationY = height.toFloat()
-        animate().translationY(0f).alpha(1f).setInterpolator(OvershootInterpolator(0.94f)).setDuration(610).start()
+        stage.translationY = height.toFloat()
+        stage.animate().translationY(0f).setInterpolator(OvershootInterpolator(0.94f)).setDuration(610).start()
+        animate().alpha(1f).setDuration(240).start()
     }
 
     private fun failed(stage: AssistantStage) {

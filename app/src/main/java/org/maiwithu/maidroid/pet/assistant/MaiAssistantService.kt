@@ -41,6 +41,7 @@ class MaiAssistantSessionService : VoiceInteractionSessionService() {
 
 @RequiresApi(31)
 private class MaiAssistantSession(context: Context) : VoiceInteractionSession(context) {
+    private val owner = AssistantWindowOwner()
     private val pet = context.appDependencies.desktopPet
     private lateinit var panel: AssistantPanel
     private var active: Conversation? = null
@@ -55,7 +56,10 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
     }
 
     override fun onCreateContentView(): View {
-        window?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window?.window?.let {
+            it.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            owner.install(it.decorView)
+        }
         panel = AssistantPanel(ContextThemeWrapper(context, android.R.style.Theme_Material_NoActionBar), ::fold)
         panel.mic.setOnClickListener { active?.toggleMic() }
         panel.screen.setOnClickListener { active?.toggleScreen() }
@@ -78,6 +82,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             hide()
             return
         }
+        owner.resume()
         val conversation = Conversation(showFlags and SHOW_WITH_SCREENSHOT != 0)
         active = conversation
         panel.enter()
@@ -111,12 +116,14 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
     override fun onHide() {
         closeConversation()
         if (::panel.isInitialized) panel.stop()
+        owner.pause()
         super.onHide()
     }
 
     override fun onDestroy() {
         closeConversation()
         if (::panel.isInitialized) panel.stop(destroy = true)
+        owner.destroy()
         context.unregisterReceiver(screenOff)
         super.onDestroy()
     }
