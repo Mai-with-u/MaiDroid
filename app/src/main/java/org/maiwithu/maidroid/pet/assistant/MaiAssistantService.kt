@@ -24,6 +24,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.maiwithu.maidroid.MainActivity
 import org.maiwithu.maidroid.appDependencies
 import org.maiwithu.maidroid.pet.DesktopPetPhase
 import org.maiwithu.maidroid.pet.PetReply
@@ -58,9 +59,18 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
         // 允许用户正常截取助理界面。「附上本屏」仍由系统提供并由用户逐次确认。
         window?.window?.let { owner.install(it.decorView) }
         panel = AssistantPanel(ContextThemeWrapper(context, android.R.style.Theme_Material_NoActionBar), ::fold)
-        panel.mic.setOnClickListener { active?.toggleMic() }
-        panel.screen.setOnClickListener { active?.toggleScreen() }
-        panel.send.setOnClickListener { active?.submit(panel.question.text.toString()) }
+        panel.card.onMic = { active?.toggleMic() }
+        panel.card.onScreen = { active?.toggleScreen() }
+        panel.card.onSend = { active?.submit(panel.question.text.toString()) }
+        panel.card.onSetup = {
+            if (panel.card.setup && unlocked()) {
+                context.startActivity(Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.OPEN_PET_SETTINGS, true)
+                })
+                dismiss()
+            }
+        }
         panel.question.setOnClickListener { active?.typeInstead() }
         panel.question.setOnEditorActionListener { view, action, _ ->
             if (action == EditorInfo.IME_ACTION_SEND) active?.submit(view.text.toString())
@@ -136,10 +146,12 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
         private var busy = false
         private var voice = false
         private val screen = AssistantScreen<Bitmap>(expectsScreen)
+        private var thumbnail: Bitmap? = null
 
         init {
             panel.showScreen(null, false)
-            panel.status.text = "正在连接桌宠…"
+            panel.card.setup = false
+            panel.card.status = "正在连接桌宠…"
             controls(false)
         }
 
@@ -155,10 +167,11 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
                         return@collect
                     }
                     if (!state.connected) {
-                        panel.status.text = when (state.phase) {
-                            DesktopPetPhase.Idle -> "请先启动麦麦，并在「扩展组件」配置悬浮桌宠"
-                            DesktopPetPhase.AuthRequired, DesktopPetPhase.ConfigRequired ->
-                                "请到「扩展组件 → 悬浮桌宠」完成登录和配置"
+                        panel.card.setup = state.phase != DesktopPetPhase.Connecting
+                        panel.card.status = when (state.phase) {
+                            DesktopPetPhase.Idle -> "开启悬浮桌宠后，就能和我聊天啦。"
+                            DesktopPetPhase.AuthRequired -> "登录桌宠后，就能继续聊天了。"
+                            DesktopPetPhase.ConfigRequired -> state.lastError ?: state.statusText
                             else -> state.statusText
                         }
                     } else if (bot.isEmpty()) {
@@ -175,7 +188,8 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
                 if (bot.isEmpty() && pet.state.value.phase == DesktopPetPhase.Connecting) {
                     // 长时间没有连上时停止自动唤起，防止稍后恢复连接时突然开麦。
                     closeConversation()
-                    panel.status.text = "连接超时，请确认 MaiBot 和悬浮桌宠在线后重新唤起"
+                    panel.card.setup = true
+                    panel.card.status = "还没连上桌宠，请检查麦麦是否在线。"
                     controls(false)
                 }
             }
@@ -183,19 +197,30 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
 
         fun receiveScreen(bitmap: Bitmap?) {
             screen.receive(bitmap)
-            panel.showScreen(screen.preview, screen.attached)
+            val source = screen.preview ?: return
+            // 原图只用于用户确认后的发送。玻璃与预览共享低分辨率副本，不向舞台传图。
+            scope.launch {
+                val small = withContext(Dispatchers.Default) {
+                    val scale = minOf(1f, 192f / maxOf(source.width, source.height))
+                    Bitmap.createScaledBitmap(source, (source.width * scale).roundToInt().coerceAtLeast(1),
+                        (source.height * scale).roundToInt().coerceAtLeast(1), true)
+                }
+                if (screen.preview === source) {
+                    thumbnail = small
+                    panel.showScreen(small, screen.attached)
+                }
+            }
         }
 
         fun toggleScreen() {
             screen.toggle()
-            panel.showScreen(screen.preview, screen.attached)
+            panel.showScreen(thumbnail, screen.attached)
         }
 
         private fun controls(enabled: Boolean) {
-            panel.mic.isEnabled = enabled
+            panel.card.connected = enabled
+            if (enabled) panel.card.setup = false
             panel.question.isEnabled = enabled && !busy
-            panel.send.isEnabled = enabled && !busy
-            panel.mic.text = if (busy) "打断" else if (listening) "暂停" else "说话"
             panel.pose(when {
                 busy -> "thinking"
                 listening -> "listening"
@@ -221,7 +246,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             listening = false
             busy = false
             controls(true)
-            panel.status.text = status
+            panel.card.status = status
         }
 
         private fun listen() {
@@ -235,7 +260,7 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
                 idle("已暂停录音，点「说话」继续")
             }
             audio?.listen(
-                partial = { if (it.isNotEmpty()) panel.status.text = it },
+                partial = { if (it.isNotEmpty()) panel.card.status = it },
                 result = ::submit,
                 volume = panel::volume,
                 error = { voice = false; idle(it) }
@@ -256,11 +281,12 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             val screenshot = screen.consume()
             if (screenshot != null) {
                 panel.showScreen(null, false)
-                panel.screen.text = "本屏已使用"
+                thumbnail = null
+                panel.card.used = true
             }
             panel.question.setText("")
-            panel.answer.text = ""
-            panel.status.text = if (screenshot == null) question else "已附本屏 · $question"
+            panel.card.answer = ""
+            panel.card.status = if (screenshot == null) question else "已附本屏 · $question"
             scope.launch {
                 val encoded = screenshot?.let {
                     withContext(Dispatchers.Default) { runCatching { encodeScreen(it) }.getOrNull() }
@@ -288,8 +314,8 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
         private fun render(reply: PetReply) {
             if (!unlocked()) return dismiss()
             timer?.cancel()
-            if (panel.answer.text.isNotEmpty()) panel.answer.append("\n")
-            panel.answer.append(reply.text.ifEmpty { "请在桌宠中查看图片" })
+            val message = reply.text.ifEmpty { "请在桌宠中查看图片" }
+            panel.card.answer = if (panel.card.answer.isEmpty()) message else panel.card.answer + "\n" + message
             if (!voice || reply.text.isEmpty()) {
                 if (audio?.speaking != true) resumeAfterReply()
                 return
@@ -312,9 +338,10 @@ private class MaiAssistantSession(context: Context) : VoiceInteractionSession(co
             scope.cancel()
             audio?.close()
             screen.clear()
+            thumbnail = null
             panel.showScreen(null, false)
-            panel.answer.text = ""
-            panel.status.text = ""
+            panel.card.answer = ""
+            panel.card.status = ""
             panel.question.setText("")
             restorePet?.invoke()
         }

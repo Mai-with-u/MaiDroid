@@ -63,6 +63,7 @@ private const val EXIT_ANIMATION_MS = 260L
  */
 @Composable
 internal fun MaiDroidApp(
+    onPetSettingsOpened: (() -> Unit)?,
     viewModel: MainViewModel,
     permissions: SystemPermissionController,
     versionName: String,
@@ -145,6 +146,7 @@ internal fun MaiDroidApp(
                         // 主页上的“唤醒”：WebUI 在线就全屏打开它，否则拉起 MaiBot（手动点按时再提示一句）。
                         // 电量低暂停着时启动请求会被拦下，手动点按时说明要插上电，不说“正在唤醒”。
                         setupComplete -> HomeScreen(
+                            onPetSettingsOpened = onPetSettingsOpened,
                             webUiOnline = webUiOnline,
                             versionName = versionName,
                             maiBotStatus = maiBotStatus,
