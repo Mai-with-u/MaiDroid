@@ -33,12 +33,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +60,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.maiwithu.maidroid.pet.assistant.AssistantModels
 import org.maiwithu.maidroid.pet.DesktopPetUiState
 import org.maiwithu.maidroid.ui.component.CollapsingGlassHeaderContainer
 import org.maiwithu.maidroid.ui.component.FlatFeatureIconBadge
@@ -416,6 +424,54 @@ private fun AssistantSettings(compact: Boolean) {
                 Icons.Outlined.Mic, if (mic) "已授权录音" else "授权麦克风",
                 LiquidButtonStyle.Secondary, !mic, compact,
                 { permission.launch(Manifest.permission.RECORD_AUDIO) }, Modifier.weight(1f)
+            )
+        }
+        AssistantModelPicker(compact)
+    }
+}
+
+/** 用户自行选择模型；未配置时仅展示对话窗口。 */
+@Composable
+private fun AssistantModelPicker(compact: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    suspend fun update(action: () -> String?) {
+        loading = true
+        error = null
+        withContext(Dispatchers.IO) { runCatching(action) }
+            .onSuccess { name = it }
+            .onFailure {
+                error = if (it is IllegalStateException || it is IllegalArgumentException) it.message
+                    ?: "无法读取模型" else "请检查 ZIP 文件和渲染组件下载网络"
+            }
+        loading = false
+    }
+    LaunchedEffect(Unit) { update { AssistantModels.current(context)?.name } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { update { AssistantModels.importZip(context, uri).name } }
+    }
+    Text(
+        when {
+            loading -> "正在准备 Live2D…"
+            error != null -> "Live2D · $error"
+            name != null -> "Live2D · $name"
+            else -> "未设置模型时只显示对话窗。选择含 .model3.json 的 ZIP，首次导入需联网下载渲染组件，模型仅保存在本机。"
+        }, color = TextMuted, fontSize = TextSizes.Caption
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CompactActionButton(
+            Icons.Outlined.FileOpen, if (name == null) "导入 Live2D" else "更换模型",
+            LiquidButtonStyle.Secondary, !loading, compact,
+            { pick.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+            Modifier.weight(1f)
+        )
+        if (name != null) {
+            CompactActionButton(
+                Icons.Outlined.DeleteOutline, "移除模型", LiquidButtonStyle.Secondary, !loading, compact,
+                { scope.launch { update { AssistantModels.remove(context); null } } }, Modifier.weight(1f)
             )
         }
     }
