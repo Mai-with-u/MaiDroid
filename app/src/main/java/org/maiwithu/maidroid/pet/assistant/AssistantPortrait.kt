@@ -41,10 +41,11 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
         visibility = View.INVISIBLE
     }
 
-    // 让衣袖沿完整直边压住玻璃，留出把手上方的空隙。舞台无需接收网页触摸。
+    // 衣袖覆盖玻璃的区域留给卡片拖动，头部手势由本地画布直接处理。
     fun overlap(h: Int) = minOf(h * .022f, resources.displayMetrics.density * 9).roundToInt()
 
-    override fun onInterceptTouchEvent(event: MotionEvent) = true
+    override fun onInterceptTouchEvent(event: MotionEvent) =
+        !visible || player?.ready != true || event.y >= height - overlap(height)
 
     /** 原生侧锁住支点，模型内部按同一惯性驱动身体、发梢和视线。 */
     fun follow(pressure: Float, space: Float) {

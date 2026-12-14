@@ -57,6 +57,18 @@
   window.sway = amount => { load = Math.max(-1, Math.min(1, amount)); };
   const pulse = (x, a, b) => Math.exp(-Math.pow((x - a) / b, 2));
   const sin = Math.sin;
+  const pat = new HeadPat();
+  let reaction = null;
+  const canvas = app.view;
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(type, e => {
+      if (!e.isPrimary || !raf) return;
+      const accepted = pat.touch(type, e.pointerId, e.clientX, e.clientY, innerWidth, innerHeight, performance.now());
+      if (accepted && type === 'pointerdown') canvas.setPointerCapture(e.pointerId);
+    });
+  }
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  window.addEventListener('blur', () => pat.reset());
   // 在物理解算前送入头部和躯干姿态，让发梢、饰品自然滞后。眼睛先看窗口，再低头。
   rig.on('afterMotionUpdate', () => {
     const nod = pulse(t, 0.47, 0.20);
@@ -96,6 +108,7 @@
     if (now - last < 30) return;
     const dt = Math.min(66, now - last);
     last = now;
+    reaction = pat.sample(now, dt);
     t = (now - start) / 1000;
     const follow = 1 - Math.exp(-dt / 135);
     inertia += (load - inertia) * (1 - Math.exp(-dt / 46));
@@ -108,15 +121,50 @@
     model.update(dt);
     app.render();
   }
+
+  // 最后在当前姿态上叠加反应，保留托腮支点、卡片惯性和朗读口型。
+  const cheek = ids.has('ParamCheek') ? 'ParamCheek' : names.get('脸颊泛红');
+  const adjust = (id, offset) => {
+    const i = ids.get(id);
+    if (i != null) core.setParameterValueByIndex(i, parameters.values[i] + offset);
+  };
+  rig.on('beforeModelUpdate', () => {
+    if (!reaction) return;
+    const { surprise, blush, shy, relaxed, side } = reaction;
+    const nuzzle = relaxed * sin(t * 3.8);
+    adjust('ParamAngleX', -7 * shy + 12 * side * relaxed);
+    adjust('ParamAngleY', 9 * surprise - 7 * shy + 5 * relaxed + 2 * nuzzle);
+    adjust('ParamAngleZ', 9 * surprise + 5 * shy + 14 * side * relaxed + 2.5 * nuzzle);
+    adjust('ParamBodyAngleY', -7 * surprise + 3 * relaxed);
+    adjust('ParamEyeBallX', -.55 * shy + side * surprise);
+    adjust('ParamEyeBallY', .45 * surprise - .6 * shy);
+    adjust('ParamBrowLY', .65 * surprise - .52 * blush);
+    adjust('ParamBrowRY', .86 * surprise - .22 * blush);
+    const eyes = (lid * (1 - surprise) + 1.52 * surprise) * (1 - shy * .31) * (1 - relaxed);
+    absolute('ParamEyeLOpen', eyes);
+    absolute('ParamEyeROpen', eyes);
+    channel('ParamEyeLSmile', relaxed);
+    channel('ParamEyeRSmile', relaxed);
+    channel(cheek, blush * (1 - .23 * relaxed));
+    channel('ParamMouthForm', .94 - .45 * look - 1.25 * surprise - .68 * shy + .22 * relaxed);
+    if (state !== 'speaking') absolute('ParamMouthOpenY', .43 * surprise + .1 * relaxed);
+  });
   window.pose = (next, sharing) => { state = next; attached = sharing; };
   window.play = () => {
     cancelAnimationFrame(raf);
+    pat.reset();
+    reaction = null;
     load = inertia = look = 0;
     start = last = performance.now();
     raf = requestAnimationFrame(frame);
     fit();
   };
-  window.rest = () => cancelAnimationFrame(raf);
+  window.rest = () => {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    pat.reset();
+    reaction = null;
+  };
   model.update(16);
   app.render();
   document.title = 'ready';

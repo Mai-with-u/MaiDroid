@@ -28,6 +28,8 @@ internal class AssistantStage(
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
+        overScrollMode = OVER_SCROLL_NEVER
+        isLongClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         settings.apply {
@@ -78,7 +80,7 @@ internal class AssistantStage(
             else -> "application/octet-stream"
         }
         val stream = when (name) {
-            "stage.html", "stage.js" -> context.assets.open("assistant/$name")
+            "stage.html", "stage.js", "pat.js" -> context.assets.open("assistant/$name")
             "model.model3.json" -> archive.config.byteInputStream()
             else -> archive.resources[name]?.let { zip.getInputStream(zip.getEntry(it)) }
                 ?: AssistantModels.script(context, name) ?: return null
