@@ -133,13 +133,16 @@ internal class AssistantGlass(
         viewport = IntSize(width, height)
     }
 
-    val view = ComposeView(context).apply {
-        isClickable = true
-        setContent { MaiDroidTheme(darkTheme = true) { Content() } }
+    val view = ComposeView(context)
+
+    init {
+        view.isClickable = true
+        // 在卡片自身的作用域注册内容，避免误调 ComposeView.Content() 递归进入同一组合。
+        view.setContent { MaiDroidTheme(darkTheme = true) { AssistantCard() } }
     }
 
     @Composable
-    private fun Content() {
+    private fun AssistantCard() {
         val surface = rememberLayerBackdrop()
         val backdrop = rememberCanvasBackdrop {
             val w = size.width.coerceAtLeast(1f)
