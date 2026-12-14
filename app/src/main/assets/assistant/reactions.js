@@ -6,6 +6,7 @@ class Reactions {
   }
 
   reset(now) {
+    this.frame = this.transition = this.contact = null;
     this.lastPoke = this.warmUntil = this.actionAt = this.dropAt = -Infinity;
     this.action = '';
     this.count = this.shakes = this.tilt = this.lean = this.side = 0;
@@ -13,7 +14,22 @@ class Reactions {
     this.wake(now);
   }
 
+  // 躲闪会移动命中区域。连续轻点原处或对侧脸颊时，短暂沿用原落点，不让容差逐次漂移。
+  hit(feature, x, y, w, h, now) {
+    const prev = this.contact;
+    if (!feature && prev && now - prev.time <= 420) {
+      const dx = prev.feature === 'cheek' ? Math.min(Math.abs(x - prev.x), Math.abs(w - x - prev.x)) : x - prev.x;
+      if (Math.hypot(dx, y - prev.y) <= Math.min(w, h) * .06) {
+        prev.time = now;
+        return prev.feature;
+      }
+    }
+    this.contact = feature ? { feature, x, y, time: now } : null;
+    return feature;
+  }
+
   wake(now) {
+    if (this.idleAt > -Infinity && !this.transition) this.interrupt(now);
     this.active = now;
     this.next = now + 5500 + this.random() * 5200;
     this.idleAt = -Infinity;
@@ -22,15 +38,57 @@ class Reactions {
 
   act(action, now, side = 0) {
     this.wake(now);
-    this.side = side;
-    this.action = action;
-    this.actionAt = now;
     if (action === 'cheek') {
       this.count = now - this.lastPoke < 3000 ? this.count + 1 : 1;
       this.lastPoke = now;
-      this.action = this.count >= 3 ? 'annoyed' :
+      action = this.count >= 3 ? 'annoyed' :
         this.count === 1 && now < this.warmUntil ? 'happy' : 'puff';
+      // 同侧连戳延长受力阶段。计数仍然更新，第三下可以直接转为生气。
+      if (action === this.action && this.side === side && now - this.actionAt < 350) {
+        if (now - this.actionAt > 130) this.interrupt(now, side);
+        this.actionAt = Math.max(this.actionAt, now - 130);
+        return;
+      }
     }
+    this.interrupt(now, side);
+    this.side = side;
+    this.action = action;
+    this.actionAt = now;
+  }
+
+  interrupt(now, side = 0) {
+    const from = this.frame;
+    if (!from || !(from.head || from.poke || from.puff || from.annoyed || from.happy ||
+        from.leaf || from.peek || from.glance || from.nod || from.yawn || from.dizzy || from.startled)) return;
+    // 只保留实际画出的那一帧，不叠加旧动画或排队。左右换向时给头部更多转动时间。
+    const duration = this.side * side < 0 && from.poke + from.annoyed > .3 ? 290 : 190;
+    this.transition = { from, now, duration };
+  }
+
+  blend(target, now) {
+    if (this.transition) {
+      const { from, now: start, duration } = this.transition;
+      const t = Math.max(0, (now - start) / duration);
+      if (t >= 1) {
+        this.transition = null;
+      } else {
+        const weight = t * t * (3 - 2 * t);
+        const mix = (a, b) => a + (b - a) * weight;
+        for (const key of ['side', 'glance', 'nod', 'yawn', 'puff', 'happy', 'annoyed',
+          'poke', 'leaf', 'peek', 'dizzy', 'startled']) {
+          target[key] = mix(from[key], target[key]);
+        }
+        if (from.head || target.head) {
+          const head = {};
+          for (const key of ['surprise', 'blush', 'shy', 'relaxed', 'side']) {
+            head[key] = mix(from.head?.[key] ?? 0, target.head?.[key] ?? 0);
+          }
+          target.head = head;
+        }
+      }
+    }
+    this.frame = target;
+    return target;
   }
 
   motion(pressure, tilt, shakes, now) {
@@ -70,7 +128,8 @@ class Reactions {
     this.tilt += (this.lean - this.tilt) * (1 - Math.exp(-dt / 190));
     this.sleep += ((quiet >= 45000 ? 1 : 0) - this.sleep) *
       (1 - Math.exp(-dt / (quiet >= 45000 ? 750 : 115)));
-    return {
+    return this.blend({
+      head: pat ?? null,
       side: this.side, tilt: this.tilt, sleep: this.sleep,
       glance: this.idle === 'glance' ? this.gaze * arc(rest, 1850) : 0,
       nod: this.idle === 'nod' ? arc(rest, 1300) : 0,
@@ -83,6 +142,6 @@ class Reactions {
       peek: this.action === 'leaf' ? arc(age, 1050) : 0,
       dizzy: shake ? Math.sin(age / 106) * shake ** 2 : 0,
       startled: Math.max(arc(now - this.dropAt, 510), shake ? arc(age, 580) : 0)
-    };
+    }, now);
   }
 }

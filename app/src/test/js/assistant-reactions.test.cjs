@@ -7,13 +7,70 @@ const { runInNewContext } = require('node:vm');
 const source = readFileSync(join(__dirname, '../../main/assets/assistant/reactions.js'), 'utf8');
 const Reactions = runInNewContext(source + '\nReactions');
 
+test('躲闪后原地连戳和左右交替仍能命中，换部位或停手后取消落点', () => {
+  const actor = new Reactions();
+  const hit = (part, x, y, t) => actor.hit(part, x, y, 340, 366, t);
+  assert.equal(hit('cheek', 195, 208, 0), 'cheek');
+  assert.equal(hit(null, 195, 208, 160), 'cheek');
+  assert.equal(hit(null, 140, 210, 320), 'cheek');
+  assert.equal(hit(null, 195, 208, 480), 'cheek');
+  assert.equal(hit(null, 170, 105, 540), null);
+  assert.equal(hit(null, 195, 208, 600), null);
+  assert.equal(hit('leaf', 150, 32, 700), 'leaf');
+  assert.equal(hit(null, 150, 32, 860), 'leaf');
+  assert.equal(hit(null, 150, 32, 1500), null);
+  hit('cheek', 195, 208, 1600);
+  actor.reset(1610);
+  assert.equal(hit(null, 195, 208, 1620), null);
+});
+
+test('连续戳同侧不会回正，换边途中再打断从刚画出的角度接上', () => {
+  const actor = new Reactions();
+  const frame = t => actor.sample(t, 40, true, null);
+  const recoil = m => m.side * (m.poke + m.annoyed);
+  for (let i = 0; i < 8; i++) {
+    const now = i * 160;
+    const previous = frame(now);
+    actor.act('cheek', now, 1);
+    const next = frame(now);
+    assert.equal(recoil(next), recoil(previous));
+    if (i > 3) assert.ok(next.annoyed > .5);
+    for (let t = 40; t < 160; t += 40) frame(now + t);
+  }
+  const start = frame(1280);
+  actor.act('cheek', 1280, -1);
+  assert.equal(recoil(frame(1280)), recoil(start));
+  const mid = frame(1400);
+  assert.ok(recoil(mid) < recoil(start));
+  actor.act('cheek', 1400, 1);
+  assert.equal(recoil(frame(1400)), recoil(mid));
+  assert.ok(recoil(frame(1800)) > .4);
+  assert.equal(recoil(frame(4300)), 0);
+});
+
+test('摸头闭眼笑可以平滑接到戳脸，收起时不保留过渡', () => {
+  const actor = new Reactions();
+  const held = { relaxed: 1, shy: 0, surprise: 0, blush: 0, side: .6 };
+  actor.sample(3000, 40, true, held);
+  actor.act('cheek', 3000, 1);
+  assert.equal(actor.sample(3000, 40, true, null).head.relaxed, 1);
+  const mid = actor.sample(3100, 40, true, null);
+  assert.ok(mid.head.relaxed > 0 && mid.head.relaxed < 1);
+  assert.ok(mid.poke > 0);
+  actor.reset(3120);
+  const stopped = actor.sample(3160, 40, true, null);
+  assert.equal(stopped.head, null);
+  assert.equal(stopped.poke, 0);
+});
+
 test('摸舒服再碰脸会笑，连戳三次扭头，冷静或收起后回到普通反应', () => {
   const actor = new Reactions();
   actor.sample(3000, 33, true, { relaxed: 1 });
   actor.act('cheek', 3400, -1);
   assert.ok(actor.sample(3900, 33, true).happy > .9);
   actor.act('cheek', 4000, 1);
-  assert.ok(actor.sample(4120, 33, true).puff > .8);
+  assert.ok(actor.sample(4120, 33, true).puff > 0);
+  assert.ok(actor.sample(4200, 33, true).puff > .8);
   actor.act('cheek', 4500, 1);
   assert.ok(actor.sample(4700, 33, true).annoyed > .8);
   actor.act('cheek', 12000, 1);
