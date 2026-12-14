@@ -53,17 +53,39 @@
   let state = 'idle', attached = false, start = 0, last = 0, raf = 0;
   let look = 0, mouth = 0, tilt = 0, hand = 0, t = 0;
   let inertia = 0, load = 0, lid = 1;
-  // 原生侧只传入角色和卡片之间的相对位移，抬升时身体下沉，急停后轻微反弹。
-  window.sway = amount => { load = Math.max(-1, Math.min(1, amount)); };
+  const mood = new Reactions();
+  let motion = mood.sample(0, 0, false, null);
+  window.sway = (amount, lean = 0, shakes = 0) => {
+    load = Math.max(-1, Math.min(1, amount));
+    mood.motion(load, lean, shakes, performance.now());
+  };
   const pulse = (x, a, b) => Math.exp(-Math.pow((x - a) / b, 2));
   const sin = Math.sin;
   const pat = new HeadPat();
   let reaction = null;
+  // 通用近景按头部比例命中。模型有更准确的部位位置时随骨骼更新命中范围。
+  let featureAt = (x, y) => {
+    const u = (x - innerWidth / 2) / Math.min(innerWidth, innerHeight);
+    const v = y / innerHeight;
+    if (Math.abs(u) < .105 && v < .16 && names.has('呆毛')) return 'leaf';
+    if (Math.hypot(Math.abs(u) - .10, v - .56) < .069) return 'cheek';
+    return null;
+  };
   const canvas = app.view;
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
     canvas.addEventListener(type, e => {
       if (!e.isPrimary || !raf) return;
-      const accepted = pat.touch(type, e.pointerId, e.clientX, e.clientY, innerWidth, innerHeight, performance.now());
+      const now = performance.now();
+      if (type === 'pointerdown') {
+        const feature = featureAt(e.clientX, e.clientY);
+        if (feature) {
+          pat.reset();
+          mood.act(feature, now, e.clientX < innerWidth / 2 ? -1 : 1);
+          return;
+        }
+      }
+      const accepted = pat.touch(type, e.pointerId, e.clientX, e.clientY, innerWidth, innerHeight, now);
+      if (accepted && type === 'pointerdown') mood.act('pat', now);
       if (accepted && type === 'pointerdown') canvas.setPointerCapture(e.pointerId);
     });
   }
@@ -77,7 +99,7 @@
     channel('ParamAngleY', -0.58 * look - 0.21 * nod + 0.05 * sin(t * 2.8) - inertia * .38);
     channel('ParamAngleZ', tilt + 0.045 * sin(t * 1.8) + inertia * .15);
     channel('ParamBodyAngleY', -0.20 * look - 0.24 * nod - inertia * .55);
-    channel('ParamBodyAngleZ', tilt * 0.55);
+    channel('ParamBodyAngleZ', tilt * 0.55 - motion.tilt * .28 + motion.dizzy * .22);
     channel(names.get('前倾'), 0.44 * look + 0.18 * nod);
     channel('ParamEyeBallY', .13 - 0.68 * look - 0.24 * pulse(t, 0.23, 0.17));
     channel('ParamEyeBallX', (attached ? -0.42 : .1) * look + .095 * pulse(t % 5.2, 3, .28));
@@ -109,6 +131,7 @@
     const dt = Math.min(66, now - last);
     last = now;
     reaction = pat.sample(now, dt);
+    motion = mood.sample(now, dt, state === 'idle' && !attached, reaction);
     t = (now - start) / 1000;
     const follow = 1 - Math.exp(-dt / 135);
     inertia += (load - inertia) * (1 - Math.exp(-dt / 46));
@@ -149,6 +172,37 @@
     channel('ParamMouthForm', .94 - .45 * look - 1.25 * surprise - .68 * shy + .22 * relaxed);
     if (state !== 'speaking') absolute('ParamMouthOpenY', .43 * surprise + .1 * relaxed);
   });
+  // 触摸表情优先，传感器只叠加小幅平衡动作；说话时不改嘴型。
+  rig.on('beforeModelUpdate', () => {
+    const { side, tilt, dizzy, puff, poke, annoyed, happy, peek, leaf,
+      sleep, glance, nod, yawn, startled } = motion;
+    adjust('ParamAngleZ', -9 * tilt + 9 * dizzy + 4 * leaf);
+    adjust('ParamHairFront', .32 * tilt - .25 * dizzy);
+    adjust('ParamHairSide', .42 * tilt - .4 * dizzy);
+    if (reaction) return;
+    const recoil = side * (poke + annoyed);
+    const doze = sleep * (.95 + .05 * sin(t * 2.4));
+    adjust('ParamAngleX', -14 * recoil + 8 * glance + 7 * dizzy);
+    adjust('ParamAngleY', 9 * peek + 8 * yawn + 7 * startled - 9 * nod - 14 * doze);
+    adjust('ParamAngleZ', -8 * recoil + 4 * glance - 6 * doze + 6 * happy);
+    adjust('ParamEyeBallX', side * (.58 * puff - .64 * annoyed) + glance * .66 - dizzy);
+    adjust('ParamEyeBallY', peek * .93 - .46 * startled);
+    adjust('ParamBrowLY', .55 * startled + .52 * peek - .54 * annoyed);
+    adjust('ParamBrowRY', .62 * startled + .55 * peek - .42 * annoyed);
+    const closed = Math.max(sleep, yawn, happy);
+    const eyes = (lid + .66 * startled + .25 * peek - .36 * annoyed) * (1 - closed);
+    absolute('ParamEyeLOpen', eyes * (1 - (side > 0 ? poke : 0)));
+    absolute('ParamEyeROpen', eyes * (.95 - (side < 0 ? .95 * poke : 0)));
+    channel('ParamEyeLSmile', happy);
+    channel('ParamEyeRSmile', happy);
+    channel('ParamCheekPuff', puff);
+    channel(names.get('呆毛'), leaf);
+    channel(names.get('生气'), annoyed);
+    if (state !== 'speaking') {
+      adjust('ParamMouthForm', -1.7 * puff - 2 * annoyed - .7 * yawn - .68 * doze - .8 * startled);
+      adjust('ParamMouthOpenY', .6 * yawn + .32 * startled + .15 * happy + .07 * doze);
+    }
+  });
   window.pose = (next, sharing) => { state = next; attached = sharing; };
   window.play = () => {
     cancelAnimationFrame(raf);
@@ -156,12 +210,15 @@
     reaction = null;
     load = inertia = look = 0;
     start = last = performance.now();
+    mood.reset(start);
+    tilt = 0;
     raf = requestAnimationFrame(frame);
     fit();
   };
   window.rest = () => {
     cancelAnimationFrame(raf);
     raf = 0;
+    mood.reset(performance.now());
     pat.reset();
     reaction = null;
   };

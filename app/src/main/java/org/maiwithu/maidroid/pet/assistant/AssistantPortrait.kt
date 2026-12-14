@@ -1,6 +1,10 @@
 package org.maiwithu.maidroid.pet.assistant
 
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -28,11 +32,37 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
         // 模型按 30fps 绘制。等待脚本返回且经过一个模型帧，再取最新姿态。
         val stage = checkNotNull(player)
         val started = SystemClock.uptimeMillis()
-        stage.evaluateJavascript("window.sway($value)") {
+        stage.evaluateJavascript("window.sway(${value.pressure},${value.tilt},${value.shakes})") {
             if (visible && player === stage) {
                 postDelayed({ done() }, (started + 33 - SystemClock.uptimeMillis()).coerceAtLeast(0))
             }
         }
+    }
+    private val sensors = context.getSystemService(SensorManager::class.java)
+    private var sensorListener: SensorEventListener? = null
+
+    // 仅模型可见时采样。原始加速度留在本机，和拖动共用一条有背压的动作通道。
+    private fun startTilt() {
+        val sensor = sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        val listener = object : SensorEventListener {
+            private val motion = AssistantTilt()
+
+            override fun onSensorChanged(event: SensorEvent) {
+                if (sensorListener !== this || !visible || !isShown) return
+                val rotation = display?.rotation ?: return
+                val shook = motion.sample(event.values[0], event.values[1], rotation, event.timestamp / 1_000_000)
+                sway.orient(motion.lean, shook)
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        if (sensors.registerListener(listener, sensor, 40_000)) sensorListener = listener
+    }
+
+    private fun stopTilt() {
+        sensorListener?.let { sensors?.unregisterListener(it) }
+        sensorListener = null
+        sway.reset()
     }
 
     init {
@@ -97,11 +127,12 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
 
     private fun show(stage: AssistantStage) {
         if (player !== stage || !visible) return
-        sway.reset()
+        stopTilt()
         removeCallbacks(failedToStart)
         visibility = View.VISIBLE
         animate().cancel()
         stage.evaluateJavascript("window.pose('$state',$attached);window.play()", null)
+        startTilt()
         alpha = 0f
         stage.translationY = height.toFloat()
         stage.animate().translationY(0f).setInterpolator(OvershootInterpolator(0.94f)).setDuration(610).start()
@@ -119,7 +150,7 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
     }
 
     fun stop(destroy: Boolean) {
-        sway.reset()
+        stopTilt()
         visible = false
         loading?.cancel()
         removeCallbacks(failedToStart)
@@ -135,7 +166,7 @@ internal class AssistantPortrait(context: Context) : FrameLayout(context) {
     }
 
     private fun release() {
-        sway.reset()
+        stopTilt()
         removeCallbacks(failedToStart)
         val stage = player ?: return
         player = null

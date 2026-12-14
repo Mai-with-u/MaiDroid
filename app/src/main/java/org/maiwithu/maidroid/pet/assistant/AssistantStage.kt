@@ -80,7 +80,7 @@ internal class AssistantStage(
             else -> "application/octet-stream"
         }
         val stream = when (name) {
-            "stage.html", "stage.js", "pat.js" -> context.assets.open("assistant/$name")
+            "stage.html", "stage.js", "pat.js", "reactions.js" -> context.assets.open("assistant/$name")
             "model.model3.json" -> archive.config.byteInputStream()
             else -> archive.resources[name]?.let { zip.getInputStream(zip.getEntry(it)) }
                 ?: AssistantModels.script(context, name) ?: return null

@@ -8,8 +8,23 @@ class AssistantSwayTest {
     private val calls = mutableListOf<Float>()
     private val replies = ArrayDeque<() -> Unit>()
     private val sway = AssistantSway { value, done ->
-        calls.add(value)
+        calls.add(value.pressure)
         replies.add(done)
+    }
+
+    @Test fun motionAndCardShareOneQueueWithoutLosingAShake() {
+        val poses = mutableListOf<AssistantSway.Pose>()
+        val queue = AssistantSway { pose, done -> poses.add(pose); replies.add(done) }
+        queue.offer(-.3f)
+        queue.orient(.4f, true)
+        repeat(30) { queue.orient(.5f, false) }
+        queue.offer(0f)
+        assertEquals(1, poses.size)
+        replies.removeFirst()()
+        assertEquals(AssistantSway.Pose(0f, .5f, 1), poses.last())
+        replies.removeFirst()()
+        queue.orient(.5f, false)
+        assertEquals(2, poses.size)
     }
 
     @Test fun rapidRegrabsWhileRendererIsStalledKeepOnlyTheLatestPose() {
