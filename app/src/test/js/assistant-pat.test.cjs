@@ -37,6 +37,18 @@ test('顺着头发摸更快放松，短暂停顿后继续摸不会重复受惊',
   assert.equal(pat.sample(2820, 33).relaxed, 1);
 });
 
+test('害羞时脸红，闭眼微笑时褪净，松手睁眼也不返红', () => {
+  const pat = new HeadPat();
+  touch(pat, 'down', 0);
+  assert.equal(pat.sample(900, 33).blush, 1);
+  const midway = pat.sample(1875, 33);
+  assert.ok(midway.blush > 0 && midway.blush < 1);
+  assert.equal(pat.sample(2600, 33).blush, 0);
+  touch(pat, 'up', 2800);
+  assert.equal(pat.sample(3800, 33).blush, 0);
+  assert.equal(pat.sample(4600, 33), null);
+});
+
 test('肩膀、窗沿、横屏空白和第二根手指不会误触，滑出和离场结束动作', () => {
   const pat = new HeadPat();
   assert.equal(touch(pat, 'down', 0, 170, 275), false);

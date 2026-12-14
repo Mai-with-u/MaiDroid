@@ -47,9 +47,11 @@ class HeadPat {
     if (!fade) return null;
     this.direction += (this.target - this.direction) * (1 - Math.exp(-dt / 180));
     const surprise = ease(since / 105) * (1 - ease((since - 165) / 270));
-    const blush = ease((since - 210) / 580) * fade;
+    const warmth = ease((since - 210) / 580) * fade;
     // 轻点只会有些害羞；来回抚摸比静静按住更快放松。
-    const relaxed = ease((duration - 1200 + this.distance * 150) / 1350) * fade;
-    return { surprise, blush, shy: blush * (1 - relaxed), relaxed, side: this.direction };
+    const progress = ease((duration - 1200 + this.distance * 150) / 1350);
+    // 红晕在闭眼前褪净。松手时单独淡出表情，不倒放从害羞到放松的过程。
+    const blush = warmth * (1 - ease(progress / .85));
+    return { surprise, blush, shy: warmth * (1 - progress), relaxed: progress * fade, side: this.direction };
   }
 }

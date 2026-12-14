@@ -138,14 +138,14 @@
     adjust('ParamBodyAngleY', -7 * surprise + 3 * relaxed);
     adjust('ParamEyeBallX', -.55 * shy + side * surprise);
     adjust('ParamEyeBallY', .45 * surprise - .6 * shy);
-    adjust('ParamBrowLY', .65 * surprise - .52 * blush);
-    adjust('ParamBrowRY', .86 * surprise - .22 * blush);
+    adjust('ParamBrowLY', .65 * surprise - .52 * (shy + relaxed));
+    adjust('ParamBrowRY', .86 * surprise - .22 * (shy + relaxed));
     const eyes = (lid * (1 - surprise) + 1.52 * surprise) * (1 - shy * .31) * (1 - relaxed);
     absolute('ParamEyeLOpen', eyes);
     absolute('ParamEyeROpen', eyes);
     channel('ParamEyeLSmile', relaxed);
     channel('ParamEyeRSmile', relaxed);
-    channel(cheek, blush * (1 - .23 * relaxed));
+    channel(cheek, blush);
     channel('ParamMouthForm', .94 - .45 * look - 1.25 * surprise - .68 * shy + .22 * relaxed);
     if (state !== 'speaking') absolute('ParamMouthOpenY', .43 * surprise + .1 * relaxed);
   });
