@@ -116,6 +116,7 @@ internal object AptMirrors {
 
             # 跑一条 apt-get：输出照常打到终端，同时留一份，失败后据此判断要不要换源。
             maidroid_apt_run() {
+                rm -f /tmp/maidroid-apt.status || return 1
                 { "${'$'}@"; echo "${'$'}?" > /tmp/maidroid-apt.status; } 2>&1 | tee /tmp/maidroid-apt.log
                 return "${'$'}(cat /tmp/maidroid-apt.status 2>/dev/null || echo 1)"
             }
@@ -139,11 +140,14 @@ internal object AptMirrors {
                     if [ ! -s /etc/apt/sources.list ]; then
                         maidroid_apt_write_sources "${'$'}{apt_current:-${effective.first().baseUrl}}"
                     fi
-                    cp /etc/apt/sources.list /tmp/maidroid-apt-sources.list
+                    cp /etc/apt/sources.list /tmp/maidroid-apt-sources.list || return 1
                     if ! maidroid_apt_run apt-get -o Dir::Etc::sourcelist=/tmp/maidroid-apt-sources.list -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 --error-on=any update; then
                         maidroid_apt_failed_step=update
                     elif ! maidroid_apt_run apt-get -o Dir::Etc::sourcelist=/tmp/maidroid-apt-sources.list -o Acquire::http::Timeout=30 install -y -f --no-install-recommends "${'$'}@"; then
                         maidroid_apt_failed_step=install
+                    elif ! dpkg --configure -a; then
+                        maidroid_apt_failed_step=configure
+                        return 1
                     else
                         rm -f /tmp/maidroid-apt-sources.list
                         if [ -n "${'$'}apt_current" ] && [ "${'$'}(maidroid_apt_current_base)" != "${'$'}apt_current" ]; then

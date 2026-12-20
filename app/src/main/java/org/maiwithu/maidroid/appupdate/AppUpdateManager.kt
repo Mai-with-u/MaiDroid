@@ -172,7 +172,14 @@ internal class AppUpdateManager(
         }
     }
 
-    private fun startCheck(onLaunch: Boolean) {
+    private var retryCheck: Job? = null
+    private var retries = 0
+
+    private fun startCheck(onLaunch: Boolean, retry: Boolean = false) {
+        if (!retry) {
+            retryCheck?.cancel()
+            retries = 0
+        }
         if (job?.isActive == true) return
         checkingOnLaunch = onLaunch
         job = scope.launch {
@@ -245,6 +252,14 @@ internal class AppUpdateManager(
         if (!checkingOnLaunch) {
             fail(AppUpdateAction.Check, failure)
             return
+        }
+        // 自动检查失败不影响当前版本运行。手动检查抢占等待，避免离线时无限轮询。
+        if (retries < 2) {
+            val waitMs = if (retries++ == 0) 30_000L else 120_000L
+            retryCheck = scope.launch {
+                kotlinx.coroutines.delay(waitMs)
+                if (checkingOnLaunch && job?.isActive != true) startCheck(onLaunch = true, retry = true)
+            }
         }
         TerminalLog.append("$LOG_PREFIX 启动时检查更新没有成功：${failure.message}")
         TerminalLog.append(failure.logLine())

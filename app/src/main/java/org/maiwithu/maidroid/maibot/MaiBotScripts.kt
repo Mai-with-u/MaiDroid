@@ -425,6 +425,24 @@ internal object MaiBotScripts {
      * 省掉 script 伪终端与 uv 包装进程占用的幻影进程名额；依赖 PYTHONUNBUFFERED=1 按行实时刷新输出。
      * 仅在 .venv 缺失时回退 exec uv run python bot.py；启动前需要注入 MaiBotAgreement 的协议 hash。
      */
+    // 只诊断监听地址，不修改用户网络设置，也不依赖联网成功才能启动。
+    private val checkBindHosts = shellQuote(
+        """
+        import socket, tomllib, os
+        try:
+            with open("host/config.toml", "rb") as f:
+                hosts = tomllib.load(f).get("webui", {}).get("hosts", [])
+            for host in [*hosts, os.getenv("HTTP_HOST", os.getenv("WEBUI_HOST", ""))]:
+                if not host or host in ("localhost", "*"): continue
+                try:
+                    socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
+                except OSError:
+                    print("[WebUI] 监听地址非 IP，若解析失败请检查 host/config.toml 的 webui.hosts 和 HTTP_HOST，本机可用 127.0.0.1")
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        """.trimIndent()
+    )
+
     fun launch(): ContainerScript = ContainerScript(
         // 正常路径直接执行已有 Python，不检查网络、不等待 uv 回退。
         body =
@@ -435,6 +453,7 @@ internal object MaiBotScripts {
             "export PYTHONUNBUFFERED=1 VIRTUAL_ENV=${shellQuote("$MAIBOT_DIR/.venv")} " +
             "PATH=${shellQuote("$MAIBOT_DIR/.venv/bin")}:\"\$PATH\"; " +
             "if [ -x ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} ]; then " +
+            "if [ -f host/config.toml ]; then .venv/bin/python -I -S -c $checkBindHosts || true; fi; " +
             "exec ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} bot.py; " +
             "else ${requireUvScript()}; exec uv run python bot.py; fi",
         workingDirectory = MAIBOT_DIR,

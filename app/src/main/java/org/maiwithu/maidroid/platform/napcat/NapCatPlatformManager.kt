@@ -280,7 +280,8 @@ internal class NapCatPlatformManager(
                 ?: if (!readiness.isMaiBotSourceReady()) {
                     "MaiBot 源码尚未安装，无法配置 QQ 适配器"
                 } else {
-                    adapterInstaller.maiBotVersionProblem()
+                    // 已装版本不兼容时下载新适配器，兼容性检查在替换前对暂存包执行。
+                    null
                 }
         }
         if (validationError != null) {
@@ -360,7 +361,9 @@ internal class NapCatPlatformManager(
         switcher.activate(QqClient.NapCat)
         TerminalLog.append("[NapCat] 重启麦麦加载 QQ 适配器，等它生成配置后迁移连接设置")
         restartRuntime()
-        val migrationError = adapterInstaller.migrateConfigWhenReady()
+        val migrationError = adapterInstaller.migrateConfigWhenReady(onNeedsBot = {
+            _state.update { it.copy(progressDescription = org.maiwithu.maidroid.platform.qq.BOT_GUIDANCE) }
+        })
         if (migrationError != null) {
             // 配置等待失败走 failureOf，确保能认出 MaiBot 拒绝加载原因或命中远端排障热规则。
             fail(failureOf(FailureStep.NapCatAdapterConfig, migrationError))

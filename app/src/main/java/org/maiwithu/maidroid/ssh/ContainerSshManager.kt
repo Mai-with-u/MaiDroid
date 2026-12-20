@@ -73,6 +73,7 @@ internal class ContainerSshManager(
     private var intentionallyStopped = false
     // 每次停止、重启或退出递增代数，让仍在跑 configure 的旧轮次感知取消后自动收手，不再起过期 sshd。
     private var configGeneration = 0L
+    private var retryCount = 0
 
     // 安全退出开始后永久拦下启动请求；退出完成时整个应用进程都会结束，不需要复位。和上面几个字段一样只在主线程读写。
     private var shuttingDown = false
@@ -102,6 +103,7 @@ internal class ContainerSshManager(
         settings.containerSshEnabled = enabled
         _state.update { readState(if (enabled) it.phase else ContainerSshPhase.Idle) }
         if (enabled) {
+            retryCount = 0
             intentionallyStopped = false
             syncWithSettings()
         } else {
@@ -189,14 +191,15 @@ internal class ContainerSshManager(
         _state.update {
             readState(phase = ContainerSshPhase.Running, failure = null)
         }
-        monitorJob = scope.launch(Dispatchers.IO) { monitorProcess(currentProcess) }
+        monitorJob = scope.launch(Dispatchers.IO) { monitorProcess(currentProcess, startGen) }
     }
 
     private fun isAborted(startGen: Long): Boolean =
         shuttingDown || intentionallyStopped || !settings.containerSshEnabled || startGen != configGeneration
 
     // 在 IO 线程阻塞读取 sshd 输出与退出码，切回主线程时仅在仍持有同一进程引用时更新状态，防止旧轮次退出覆盖新态。
-    private suspend fun monitorProcess(currentProcess: Process) {
+    private suspend fun monitorProcess(currentProcess: Process, startGen: Long) {
+        val started = android.os.SystemClock.elapsedRealtime()
         try {
             currentProcess.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
@@ -212,10 +215,22 @@ internal class ContainerSshManager(
                 if (process !== currentProcess) return@withContext
                 process = null
                 monitorJob = null
-                val nextPhase = if (intentionallyStopped || shuttingDown) {
+                val nextPhase = if (isAborted(startGen)) {
                     ContainerSshPhase.Idle
                 } else {
                     ContainerSshPhase.Failed
+                }
+                // 137 只说明进程被杀，不直接判断为 OOM。用户停服、改配置或退出会取消旧代的重试。
+                if (nextPhase == ContainerSshPhase.Failed && exitCode == 137) {
+                    if (android.os.SystemClock.elapsedRealtime() - started >= 600_000) retryCount = 0
+                    if (retryCount < 2) {
+                        val wait = if (retryCount++ == 0) 5_000L else 30_000L
+                        TerminalLog.append("[ContainerSSH] sshd 被终止，${wait / 1000} 秒后重试")
+                        scope.launch {
+                            kotlinx.coroutines.delay(wait)
+                            if (!isAborted(startGen) && process == null) start()
+                        }
+                    }
                 }
                 _state.update {
                     readState(

@@ -31,6 +31,8 @@ internal class ContainerCommandRunner(
     private val paths: RuntimePaths,
     mountExternalStorage: () -> Boolean = { true }
 ) {
+    // apt 的列表、锁和 dpkg 状态由所有安装入口共享；一次只执行一份含安装函数的脚本。
+    private val packageInstall = Mutex()
     private val uvInstall = Mutex()
     private val proot = ProotCommand(paths, mountExternalStorage)
 
@@ -68,6 +70,8 @@ internal class ContainerCommandRunner(
         onLine: (String) -> Unit = {}
     ): ContainerCommandResult = if (script.installsUv) {
         uvInstall.withLock { execute(script, extraEnvironment, onLine) }
+    } else if ("maidroid_apt_install()" in script.body || "dpkg --configure" in script.body) {
+        packageInstall.withLock { execute(script, extraEnvironment, onLine) }
     } else {
         execute(script, extraEnvironment, onLine)
     }

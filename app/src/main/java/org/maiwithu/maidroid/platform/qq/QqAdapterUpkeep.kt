@@ -38,8 +38,7 @@ internal class QqAdapterUpkeep(
         }.getOrDefault(false)
         if (needsInstall) {
             adapterInstaller.maiBotVersionProblem()?.let { problem ->
-                TerminalLog.append("$prefix 暂不更换 QQ 适配器：$problem")
-                return
+                TerminalLog.append("$prefix 尝试下载兼容的 QQ 适配器：$problem")
             }
             TerminalLog.append("$prefix 更换 QQ 适配器：安装 MaiBot-SnowLuma-Adapter，删除已停更的 MaiBot-Napcat-Adapter")
             val error = try {

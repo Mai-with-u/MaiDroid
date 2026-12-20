@@ -268,7 +268,12 @@ internal class OobeSetupManager(
                 showContainerProgress(SYSTEM_DEPENDENCY_TASKS, statusText)
                 val result = runCommand(script)
                 if (!result.success) {
-                    failContainer(failureOf(step, result.summary(), result.output))
+                    if (step == FailureStep.ContainerProot && result.exitCode == 182) {
+                        TerminalLog.append("[PRoot] exit code 182, API ${android.os.Build.VERSION.SDK_INT}, " +
+                            "ABI ${android.os.Build.SUPPORTED_ABIS.firstOrNull()}, loader=${readiness.isProotRuntimeReady()}, " +
+                            "rootfs=${paths.rootfsMarker.isFile}, bootstrap=${paths.bootstrapMarker.isFile}")
+                        failContainer(failureOf(step, "PRoot 加载器退出码: 182，容器未启动，请导出诊断包反馈", "exit code 182"))
+                    } else failContainer(failureOf(step, result.summary(), result.output))
                     return
                 }
             }

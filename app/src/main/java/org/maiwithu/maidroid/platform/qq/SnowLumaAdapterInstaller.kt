@@ -62,7 +62,8 @@ internal class SnowLumaAdapterInstaller(
     /** 新适配器还没装，或者旧适配器还在（会和新的同时连协议端）时需要跑一遍 install。 */
     fun needsInstall(): Boolean {
         val instance = files.targetInstance()
-        return files.adapterDir(instance) == null || files.legacyAdapterDir(instance) != null
+        return files.adapterDir(instance) == null || files.legacyAdapterDir(instance) != null ||
+            maiBotVersionProblem(files.adapterDir(instance)) != null
     }
 
     /** 新适配器装好了，但配置还没迁移（MaiBot 还没生成，或连接项还没指向本机的协议端）。 */
@@ -100,7 +101,7 @@ internal class SnowLumaAdapterInstaller(
                     ?.let { legacy -> runCatching { legacy.readText() }.getOrNull() }
                     ?.let { pendingLegacyConfig = it }
             },
-            isInstalled = { target -> files.adapterDir(target) != null },
+            isInstalled = { target -> files.adapterDir(target) != null && maiBotVersionProblem(files.adapterDir(target)) == null },
             runClone = { target ->
                 val gitHubMirrors = mirrors.resolveGitHubMirrors(allowSpeedTest = true)
                 commandRunner.run(
@@ -126,7 +127,7 @@ internal class SnowLumaAdapterInstaller(
                     deleteTreeSafely(staging)
                     return@executeSerializedInstall problem
                 }
-                moveStagingToTarget(staging, files.targetAdapterDir(target))
+                moveStagingToTarget(staging, files.adapterDir(target) ?: files.targetAdapterDir(target))
             },
             checkInstalledProblem = { target -> maiBotVersionProblem(files.adapterDir(target)) },
             removeLegacyAdapters = { target ->
@@ -147,7 +148,12 @@ internal class SnowLumaAdapterInstaller(
      * 看到后再等 5 秒让 MaiBot 订阅好配置变化，然后启用插件、写连接项、搬旧设置。
      * 并发调用共享同一轮等待（Single-flight），避免安装页和进程监控各自排队等待两轮。
      */
-    suspend fun migrateConfigWhenReady(onWaiting: () -> Unit = {}): String? {
+    @Volatile private var waitingForBot = false
+
+    suspend fun migrateConfigWhenReady(
+        onWaiting: () -> Unit = {},
+        onNeedsBot: () -> Unit = {}
+    ): String? {
         var isLeader = false
         val deferred = synchronized(migrationStateLock) {
             val current = activeMigration
@@ -161,10 +167,18 @@ internal class SnowLumaAdapterInstaller(
             }
         }
         if (!isLeader) {
+            // 启动监管器可能先开始等待，安装界面也要收到引导。
+            while (!deferred.isCompleted) {
+                if (waitingForBot) {
+                    onNeedsBot()
+                    break
+                }
+                delay(CONFIG_POLL_INTERVAL_MS)
+            }
             return deferred.await()
         }
         return try {
-            val result = withContext(Dispatchers.IO) { waitAndMigrate(onWaiting) }
+            val result = withContext(Dispatchers.IO) { waitAndMigrate(onWaiting, onNeedsBot) }
             deferred.complete(result)
             result
         } catch (e: CancellationException) {
@@ -176,13 +190,14 @@ internal class SnowLumaAdapterInstaller(
         } finally {
             synchronized(migrationStateLock) {
                 if (activeMigration === deferred) {
+                    waitingForBot = false
                     activeMigration = null
                 }
             }
         }
     }
 
-    private suspend fun waitAndMigrate(onWaiting: () -> Unit): String? {
+    private suspend fun waitAndMigrate(onWaiting: () -> Unit, onNeedsBot: () -> Unit): String? {
         // 已装入的适配器本身要求更高版本的 MaiBot 时，不必白等 5 分钟再超时。
         val initialTarget = files.targetInstance()
         maiBotVersionProblem(files.adapterDir(initialTarget))?.let { return it }
@@ -208,7 +223,16 @@ internal class SnowLumaAdapterInstaller(
                     "写入 QQ 适配器配置失败：${it.message.orEmpty().ifBlank { it.javaClass.simpleName }}"
                 }
             }
+            if (!waitingForBot && text == null && waited >= CONFIG_POLL_INTERVAL_MS &&
+                (!target.initialized || !target.desiredRunning ||
+                    "没有待自动启动的 Bot" in maiBotRecentRunOutput(TerminalLog.logs.value.takeLast(100), 1))
+            ) {
+                waitingForBot = true
+                TerminalLog.append("[QQ] $BOT_GUIDANCE")
+                onNeedsBot()
+            }
             if (waited >= CONFIG_WAIT_TIMEOUT_MS) {
+                if (waitingForBot) return BOT_GUIDANCE
                 val terminalLines = maiBotRecentRunOutput(TerminalLog.logs.value.map(AnsiText::plain)).lines()
                 val workerLines = runCatching {
                     readTail(files.workerConsoleLog(target), WORKER_CONSOLE_TAIL_BYTES)
@@ -222,16 +246,41 @@ internal class SnowLumaAdapterInstaller(
     }
 }
 
-private fun moveStagingToTarget(staging: File, target: File): String? {
-    deleteTreeSafely(target)
-    if (staging.renameTo(target)) return null
-    return runCatching {
-        Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        null
-    }.getOrElse { error ->
-        "安装 QQ 适配器目录失败：${error.message.orEmpty().ifBlank { error.javaClass.simpleName }}"
+// 更新前保留整个旧插件目录；新版本不兼容时在进入这里之前就已退出。
+internal fun recoverAdapterSwap(plugins: File) {
+    val suffix = ".maidroid-previous"
+    for (previous in plugins.listFiles().orEmpty()) {
+        if (!previous.name.startsWith(".") || !previous.name.endsWith(suffix) ||
+            Files.isSymbolicLink(previous.toPath()) || !File(previous, "plugin.py").isFile ||
+            !File(previous, "_manifest.json").isFile) continue
+        val name = previous.name.drop(1).removeSuffix(suffix)
+        if (name.isBlank() || name.startsWith(".")) continue
+        val target = File(plugins, name)
+        if (!Files.exists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Files.move(previous.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        }
     }
 }
+
+internal fun moveStagingToTarget(staging: File, target: File): String? = runCatching {
+    val previous = File(target.parentFile, ".${target.name}.maidroid-previous")
+    check(!Files.isSymbolicLink(target.toPath()) && !Files.isSymbolicLink(previous.toPath()))
+    if (target.exists()) {
+        val config = File(target, "config.toml")
+        if (config.isFile) Files.copy(config.toPath(), File(staging, "config.toml").toPath(), StandardCopyOption.REPLACE_EXISTING)
+        if (previous.exists()) {
+            check(File(previous, "plugin.py").isFile && File(previous, "_manifest.json").isFile)
+            deleteTreeSafely(previous)
+        }
+        Files.move(target.toPath(), previous.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+    try {
+        Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    } finally {
+        if (!target.exists() && previous.exists()) Files.move(previous.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+    null
+}.getOrElse { "安装 QQ 适配器目录失败：${it.message}" }
 
 // 不跟随符号链接删除目录树，避免清理时顺着软链接误删外部目录。
 private fun deleteTreeSafely(file: File) {
@@ -259,6 +308,8 @@ internal fun adapterHostVersionProblem(
  * 5 分钟内没等到适配器生成 `config.toml` 时，从 MaiBot 最近运行日志和 Worker 控制台日志里
  * 认出是否因版本不兼容或 1.4.x 宿主依赖安装受阻而拒绝加载；认不出具体加载失败时退回通用提示。
  */
+internal const val BOT_GUIDANCE = "请在 WebUI 机器人管理页创建或启动 Bot，生成配置后将自动继续"
+
 internal fun diagnoseAdapterConfigWaitFailure(recentMaiBotLines: List<String>): String {
     val contextLines = buildList {
         recentMaiBotLines.forEachIndexed { idx, line ->

@@ -84,8 +84,20 @@ internal class AppDependencies(context: Context) {
     val runtimePaths = RuntimePaths.from(appContext)
     init {
         // 开机广播也能先于界面启动麦麦，必须在任何入口使用安装目录前收尾。
+        runCatching { org.maiwithu.maidroid.platform.snowluma.SnowLumaFiles(runtimePaths).recoverSwap() }
+            .onFailure { TerminalLog.append("[SnowLuma] 恢复安装目录失败：${it.message}") }
         runCatching { OfficialInstall(runtimePaths.rootfsDir).recover() }
             .onFailure { TerminalLog.append("[官方恢复] 目录切换未完成，原文件已保留：${it.message}") }
+        runCatching {
+            val root = runtimePaths.maiBotDir
+            val instances = java.io.File(root, "bots").listFiles().orEmpty()
+            for (dir in listOf(root) + instances) {
+                val plugins = java.io.File(dir, "plugins")
+                if (!java.nio.file.Files.isSymbolicLink(dir.toPath()) &&
+                    !java.nio.file.Files.isSymbolicLink(plugins.toPath())
+                ) org.maiwithu.maidroid.platform.qq.recoverAdapterSwap(plugins)
+            }
+        }.onFailure { TerminalLog.append("[QQ] 恢复适配器失败：${it.message}") }
     }
     val runtimeReadiness = RuntimeReadiness(runtimePaths)
     val commandRunner = ContainerCommandRunner(runtimePaths) {
