@@ -82,10 +82,34 @@ internal object MaiBotUpdateScripts {
         """.trimIndent()
 
     /**
-     * 动源码之前记下要切到的分支和提交（一行“分支 提交”）。在线更新、切换通道、自动升级一路做完（不论成败）由宿主侧删掉；
+     * 动源码之前记下要切到的分支和提交（一行“分支 提交”）。在线更新、切换通道、自动升级成功后由宿主侧删掉；
      * 做到一半应用闪退、被系统结束或断电时它还在，下次打开时 resumeInterrupted 照着它把源码切完、依赖装完。
      */
     const val UPDATE_PENDING_FILE = "/root/.maidroid/maibot-update-pending"
+
+    // 仅在隔离的 /opt 中调用，不读取原仓库的远端、分支或配置。
+    fun cloneOfficial(channel: MaiBotChannel, mirrors: List<GitHubMirror>) = ContainerScript(
+        GitHubMirrors.shellFunctions(mirrors) + "\n" + """
+            set -e
+            maidroid_github_clone ${shellQuote(MaiBotScripts.REPOSITORY_URL)} /opt/MaiBot \
+                -c core.createObject=rename --branch ${channel.branch} --single-branch --depth=1
+            git -C /opt/MaiBot cat-file -e 'HEAD^{commit}'
+        """.trimIndent()
+    )
+
+    // 只读取已复制的数据库。无法判断版本时不替换当前安装。
+    fun verifyOfficial() = script(
+        repositoryPrelude(),
+        """
+        remote_ref=HEAD
+        git diff --quiet HEAD -- bot.py pyproject.toml src plugins
+        /root/.local/bin/uv pip check --offline --python .venv/bin/python
+        .venv/bin/python -I -c 'import sys, sqlite3, pathlib; assert sys.version_info[:2] == (3, 13); compile(pathlib.Path("bot.py").read_bytes(), "bot.py", "exec")'
+        """.trimIndent(),
+        schemaVersionScript(strict = true),
+        refuseDatabaseDowngradeScript(),
+        reportScript(includeLatest = false)
+    )
 
     /** 只读当前安装的版本，不联网，MaiBot 运行中也能执行。 */
     fun installedRevision(): ContainerScript = script(
@@ -217,11 +241,15 @@ internal object MaiBotUpdateScripts {
     // - 库的版本：用 MaiBot 自己 .venv 里的 Python 读各库文件。库是 WAL 模式，新写的版本号可能还在 -wal 里，
     //   直接读文件头不可靠。先只读打开（MaiBot 运行中也不干扰它），打不开（例如缺 -shm）再普通打开读一次。
     // 任一边读不到（上游改了写法、还没装依赖、还没有数据库）就留空，不拦，照旧更新。
-    private fun schemaVersionScript(): String {
+    private fun schemaVersionScript(strict: Boolean = false): String {
         val readUserVersionRo =
             "import sqlite3, sys; p = sys.argv[1]; print(sqlite3.connect(f'file:{p}?mode=ro', uri=True).execute('PRAGMA user_version').fetchone()[0])"
         val readUserVersionRw =
             "import sqlite3, sys; p = sys.argv[1]; print(sqlite3.connect(f'file:{p}', uri=True).execute('PRAGMA user_version').fetchone()[0])"
+        val unreadable = if (strict) "echo '无法读取数据库版本，取消恢复'; exit 1" else "continue"
+        val requireSchema = if (strict) {
+            """[ -n "${'$'}target_schema" ] || { echo '无法确认官方版本的数据库兼容性'; exit 1; }"""
+        } else ""
         // 兼容纯整数、常量别名（如 LATEST_SCHEMA_VERSION = V55_SCHEMA_VERSION）与类型注解写法，避免漏判降级
         return """
         target_schema="${'$'}(git show "${'$'}remote_ref:$SCHEMA_SOURCE_PATH" 2>/dev/null | awk ${shellQuote(TARGET_SCHEMA_AWK)})"
@@ -229,10 +257,11 @@ internal object MaiBotUpdateScripts {
         if [ -x .venv/bin/python ]; then
             for db_file in $DATABASE_PATH bots/*/$DATABASE_PATH; do
                 [ -f "${'$'}db_file" ] || continue
+                $requireSchema
                 ver="${'$'}(.venv/bin/python -c ${shellQuote(readUserVersionRo)} "${'$'}db_file" 2>/dev/null ||
                     .venv/bin/python -c ${shellQuote(readUserVersionRw)} "${'$'}db_file" 2>/dev/null || true)"
                 case "${'$'}ver" in
-                    ""|*[!0-9]*) continue ;;
+                    ""|*[!0-9]*) $unreadable ;;
                 esac
                 if [ -z "${'$'}database_schema" ] || [ "${'$'}ver" -gt "${'$'}database_schema" ]; then
                     database_schema="${'$'}ver"
@@ -267,6 +296,8 @@ internal object MaiBotUpdateScripts {
         mkdir -p ${shellQuote(UPDATE_PENDING_FILE.substringBeforeLast('/'))}
         printf '%s %s\n' "${'$'}branch" "${'$'}(git rev-parse "${'$'}remote_ref")" > ${shellQuote("$UPDATE_PENDING_FILE.tmp")}
         mv ${shellQuote("$UPDATE_PENDING_FILE.tmp")} ${shellQuote(UPDATE_PENDING_FILE)}
+        # 先持久化目标提交和续装记录，再动工作树。
+        sync || exit 1
         if [ "${'$'}current_branch" != "${'$'}branch" ]; then
             printf "[MaiBotUpdate] switching from %s to %s at %s\n" "${'$'}{current_branch:-detached HEAD}" "${'$'}branch" "${'$'}(git rev-parse --short "${'$'}remote_ref")"
             git checkout --force --no-track -B "${'$'}branch" "${'$'}remote_ref"

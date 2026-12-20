@@ -62,6 +62,7 @@ internal enum class MaiBotUpdateButtonAction {
     Check,
     Apply,
     Switch,
+    Restore,
     None
 }
 
@@ -82,6 +83,8 @@ internal fun maiBotUpdatePrimaryButton(state: MaiBotUpdateState): MaiBotUpdateBu
         )
         MaiBotUpdatePhase.Available -> MaiBotUpdateButton("更新并重启", MaiBotUpdateButtonAction.Apply)
         MaiBotUpdatePhase.Failed -> when {
+            state.failedAction == MaiBotUpdateAction.Restore ->
+                MaiBotUpdateButton("重试恢复", MaiBotUpdateButtonAction.Restore)
             state.failedAction == MaiBotUpdateAction.Apply ->
                 MaiBotUpdateButton("重试更新", MaiBotUpdateButtonAction.Apply)
             // 切换失败后重试切到同一个通道；拉取失败时源码没动，切过去后装依赖失败的会接着装
@@ -190,6 +193,7 @@ internal fun MaiBotUpdateDialogHost(onDismiss: () -> Unit, showChannelSelector: 
         onCheck = updater::checkForUpdate,
         onApply = updater::applyUpdate,
         onSwitchChannel = updater::switchChannel,
+        onRestore = updater::restoreOfficial,
         onDismiss = onDismiss,
         showChannelSelector = showChannelSelector
     )
@@ -201,10 +205,12 @@ internal fun MaiBotUpdateDialog(
     onCheck: () -> Unit,
     onApply: () -> Unit,
     onSwitchChannel: (MaiBotChannel) -> Unit,
+    onRestore: (MaiBotChannel) -> Unit,
     onDismiss: () -> Unit,
     showChannelSelector: Boolean = false
 ) {
     // 用户在选择器上点了另一个通道、还没确认：先弹确认框，确认后才真正切换
+    var restoring by rememberSaveable { mutableStateOf(false) }
     var pendingChannel by rememberSaveable { mutableStateOf<MaiBotChannel?>(null) }
     val primaryButton = maiBotUpdatePrimaryButton(state)
     val showLatest = state.latest != null && state.phase != MaiBotUpdatePhase.Idle
@@ -243,6 +249,14 @@ internal fun MaiBotUpdateDialog(
                             enabled = !state.isBusy && state.branch != null,
                             onSelect = { channel -> pendingChannel = channel }
                         )
+                        // 即使仓库损坏、分支无法读取，也能从这里重新安装。
+                        MaiDialogButton(
+                            text = "恢复官方安装",
+                            style = MaiDialogButtonStyle.Secondary,
+                            enabled = !state.isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { restoring = true }
+                        )
                     }
                 }
             }
@@ -280,6 +294,7 @@ internal fun MaiBotUpdateDialog(
                             MaiBotUpdateButtonAction.Check -> onCheck()
                             MaiBotUpdateButtonAction.Apply -> onApply()
                             MaiBotUpdateButtonAction.Switch -> state.switchTarget?.let(onSwitchChannel)
+                            MaiBotUpdateButtonAction.Restore -> restoring = true
                             MaiBotUpdateButtonAction.None -> Unit
                         }
                     }
@@ -311,6 +326,40 @@ internal fun MaiBotUpdateDialog(
         val failure = state.failure
         if (state.phase == MaiBotUpdatePhase.Failed && failure != null) {
             FailureNotice(failure = failure, summary = failure.message)
+        }
+    }
+
+    if (restoring) {
+        var channel by rememberSaveable { mutableStateOf(state.channel ?: MaiBotChannel.Stable) }
+        MaiDialog(
+            title = "恢复官方安装？",
+            subtitle = "重新下载源码并建立独立的 Python 环境",
+            icon = FlatFeatureIcons.MaiBotUpdate,
+            iconBackground = IconWarmCoral,
+            onDismissRequest = { restoring = false },
+            footer = {
+                MaiDialogButtonRow {
+                    MaiDialogButton(
+                        text = "取消", style = MaiDialogButtonStyle.Secondary,
+                        modifier = Modifier.weight(1f), onClick = { restoring = false }
+                    )
+                    MaiDialogButton(
+                        text = "恢复并重启", style = MaiDialogButtonStyle.Primary,
+                        modifier = Modifier.weight(1f), onClick = { restoring = false; onRestore(channel) }
+                    )
+                }
+            }
+        ) {
+            MaiBotChannelSelector(channel, enabled = true, onSelect = { channel = it })
+            Text(
+                "准备完成后会停麦麦，复制配置、记忆库、多实例和插件。手动修改的源码不会沿用。" +
+                    "请预留新环境和数据副本所需空间，期间不要通过 SSH 或终端改文件。",
+                color = TextMuted, fontSize = TextSizes.Body, lineHeight = 20.sp
+            )
+            Text(
+                "验证通过才会切换。原目录会保留在 /opt/MaiBot.backup-…，具体位置见终端输出。中断后可重新恢复。",
+                color = TextMuted, fontSize = TextSizes.Body, lineHeight = 20.sp
+            )
         }
     }
 

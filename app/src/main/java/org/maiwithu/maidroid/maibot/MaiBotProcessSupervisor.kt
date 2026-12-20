@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -22,6 +23,7 @@ import org.maiwithu.maidroid.runtime.ProcessExitOutcome
 import org.maiwithu.maidroid.runtime.RequestedExit
 import org.maiwithu.maidroid.runtime.RuntimeFileModes
 import org.maiwithu.maidroid.runtime.MirrorManager
+import org.maiwithu.maidroid.runtime.NetworkMonitor
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.RuntimeReadiness
 import org.maiwithu.maidroid.runtime.killOwnMatchingProcesses
@@ -50,6 +52,7 @@ internal class MaiBotProcessSupervisor(
     private val readiness: RuntimeReadiness,
     private val commandRunner: ContainerCommandRunner,
     private val mirrorManager: MirrorManager,
+    private val networkMonitor: NetworkMonitor,
     private val webUiPortTaken: () -> Boolean = MaiBotWebUi::isPortTaken,
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
@@ -87,6 +90,7 @@ internal class MaiBotProcessSupervisor(
 
     @Volatile
     private var superviseJob: Job? = null
+    private var uvRepair: Job? = null
 
     // 每次启动换一个代号，停止时作废当前代号；旧一轮监管协程发现代号过期就不再重启。
     // 只在 lifecycleMutex 内修改。
@@ -340,14 +344,27 @@ internal class MaiBotProcessSupervisor(
         return true
     }
 
-    // 跑一轮 MaiBot：启动 -> 把输出逐行写进终端日志 -> 等它退出，并返回下次重启决策；主动停止时返回 null。
-    // 阻塞调用，只在监管协程（IO 线程）里执行。
+    // 仅在麦麦进程已拉起后检查。中断不用写成功标记，下次启动直接核验磁盘上的版本。
+    private fun repairUvInBackground() {
+        if (uvRepair?.isActive == true) return
+        uvRepair = scope.launch {
+            // 离线时只挂起这个后台任务。下载途中断网，等网络恢复再尝试，不占用安装锁。
+            do {
+                networkMonitor.connected.first { it }
+                if (shuttingDown || !status.value.running) return@launch
+                val script = MaiBotScripts.installUv(mirrorManager.currentGitHubMirrors())
+                val result = commandRunner.run(script) { line -> if (line.isNotBlank()) TerminalLog.append(line) }
+                if (result.success) return@launch
+            } while (!networkMonitor.connected.value)
+            TerminalLog.append("[uv] 后台修复失败，保留当前环境，下次启动重试")
+        }
+    }
+
     private fun runProcessOnce(ownGeneration: Int, currentRestartDelayMs: Long): MaiBotRestartDecision? {
         var startedProcess: Process? = null
         return try {
-            val script = MaiBotScripts.launch(mirrorManager.currentGitHubMirrors())
-            // 启动脚本含自定义镜像地址，避免把整段命令写入诊断日志。
-            appendLog("$LOG_PREFIX Starting: MaiBot (uv ${MaiBotScripts.UV_VERSION})")
+            val script = MaiBotScripts.launch()
+            appendLog("$LOG_PREFIX Starting: MaiBot")
 
             val currentProcess = commandRunner.start(script, MaiBotAgreement.environment(paths))
             val startedAtMs = nowMs()
@@ -362,6 +379,7 @@ internal class MaiBotProcessSupervisor(
             _status.update { it.copy(running = true) }
             appendLog("$PROCESS_STARTED_LOG (PID: ${currentProcess.pidOrUnknown()})")
 
+            repairUvInBackground()
             currentProcess.inputStream.bufferedReader().useLines { lines ->
                 lines.forEach { appendLog(it.trimEnd('\r')) }
             }

@@ -1,6 +1,8 @@
 package org.maiwithu.maidroid.runtime
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** proot 容器内一次性命令的执行结果。 */
@@ -28,6 +30,7 @@ internal class ContainerCommandRunner(
     private val paths: RuntimePaths,
     mountExternalStorage: () -> Boolean = { true }
 ) {
+    private val uvInstall = Mutex()
     private val proot = ProotCommand(paths, mountExternalStorage)
 
     /** 脚本在宿主机上实际执行的 proot 命令行，供安装页和终端日志展示。 */
@@ -62,6 +65,16 @@ internal class ContainerCommandRunner(
         script: ContainerScript,
         extraEnvironment: Map<String, String> = emptyMap(),
         onLine: (String) -> Unit = {}
+    ): ContainerCommandResult = if (script.installsUv) {
+        uvInstall.withLock { execute(script, extraEnvironment, onLine) }
+    } else {
+        execute(script, extraEnvironment, onLine)
+    }
+
+    private suspend fun execute(
+        script: ContainerScript,
+        extraEnvironment: Map<String, String>,
+        onLine: (String) -> Unit
     ): ContainerCommandResult = withContext(Dispatchers.IO) {
         val process = try {
             start(script, extraEnvironment)

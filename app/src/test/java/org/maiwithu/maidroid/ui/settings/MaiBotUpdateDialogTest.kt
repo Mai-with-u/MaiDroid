@@ -22,6 +22,12 @@ class MaiBotUpdateDialogTest {
     private val latest = installed.copy(commit = "ad2b474ddbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 
     @Test
+    fun missingRepositoryCanRetryOfficialRestore() {
+        val state = MaiBotUpdateState(phase = MaiBotUpdatePhase.Failed, failedAction = MaiBotUpdateAction.Restore)
+        assertEquals(MaiBotUpdateButtonAction.Restore, maiBotUpdatePrimaryButton(state).action)
+    }
+
+    @Test
     fun `available update offers update and restart`() {
         val button = maiBotUpdatePrimaryButton(
             MaiBotUpdateState(phase = MaiBotUpdatePhase.Available, installed = installed, latest = latest)

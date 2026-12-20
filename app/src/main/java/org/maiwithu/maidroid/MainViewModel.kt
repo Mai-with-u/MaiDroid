@@ -107,10 +107,9 @@ internal class MainViewModel(
         (settings.setupComplete && dependencies.maiBotUpdater.hasInterruptedUpdate())
 
     init {
-        // OOBE 完成后：检查一次 MaiDroid 新版本 ->（MaiDroid 刚更新过时）先自动升级 MaiBot ->
-        // 拉起前台服务（启动 MaiBot）->（没自动升级时）检查一次 MaiBot 新版本 -> 持续探测 WebUI 是否在线。
+        // OOBE 完成后拉起前台服务，后台检查 MaiBot 新版本，持续探测 WebUI。
         // 每次打开应用（新的 ViewModel）都查一次更新，转屏重建 Activity 时 ViewModel 还在，不会重复查；
-        // MaiBot 的检查只拉取上游提交、不动源码，和麦麦启动同时进行互不影响；自动升级期间麦麦被拦着不启动，升级完由它拉起。
+        // 只有实际切换源码、续装未完成的依赖时才暂停麦麦。
         // 查到新版本由主界面在主页上弹窗提醒，见 MaiDroidApp。
         viewModelScope.launch {
             dependencies.remoteOps.refreshOnForeground()
@@ -120,8 +119,9 @@ internal class MainViewModel(
                 dependencies.remoteOps.reportOnlineHeartbeat(force = true)
                 dependencies.appUpdater.checkOnLaunch()
                 if (autoUpdatingMaiBot) {
+                    // 未完成的原地更新必须先续装；完整的旧环境可以边运行边检查。
+                    if (!dependencies.maiBotUpdater.hasInterruptedUpdate()) wakeMaiBot()
                     dependencies.maiBotUpdater.updateAfterAppUpgrade()
-                    wakeMaiBot()
                 } else {
                     wakeMaiBot()
                     dependencies.maiBotUpdater.checkOnLaunch()

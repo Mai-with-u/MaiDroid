@@ -137,12 +137,18 @@ internal object MaiBotScripts {
                         *) printf "[uv] 需要 $UV_VERSION，实际为 %s\n" "${'$'}uv_version"; return 1 ;;
                     esac
                 }
+                # 安装锁内清理上次被强退遗留的下载目录。
+                for stale in "${'$'}HOME"/.local/bin/.maidroid-uv.??????; do
+                    [ ! -d "${'$'}stale" ] || rm -rf -- "${'$'}stale"
+                done
                 if maidroid_check_uv "${'$'}uv_bin"; then
                     printf "[uv] already installed: %s\n" "${'$'}uv_version"
                     exit 0
                 fi
 
-                work_dir="${'$'}(mktemp -d)" || exit 1
+                # 与最终文件同目录，断电时不会因跨挂载复制留下半个 uv。
+                mkdir -p "${'$'}HOME/.local/bin" || exit 1
+                work_dir="${'$'}(mktemp -d "${'$'}HOME/.local/bin/.maidroid-uv.XXXXXX")" || exit 1
                 trap 'rm -rf "${'$'}work_dir"' EXIT
                 installer="${'$'}work_dir/uv-installer.sh"
 
@@ -167,10 +173,10 @@ internal object MaiBotScripts {
                     stage="${'$'}(mktemp -d "${'$'}work_dir/bin.XXXXXX")" || return 1
                     UV_UNMANAGED_INSTALL="${'$'}stage" UV_INSTALLER_GITHUB_BASE_URL="${'$'}2" sh "${'$'}installer" &&
                         maidroid_check_uv "${'$'}stage/uv" &&
-                        mkdir -p "${'$'}HOME/.local/bin" &&
+                        sync "${'$'}stage/uv" "${'$'}stage/uvx" &&
                         mv -f "${'$'}stage/uvx" "${'$'}HOME/.local/bin/uvx" &&
                         mv -f "${'$'}stage/uv" "${'$'}uv_bin" &&
-                        maidroid_check_uv "${'$'}uv_bin" &&
+                        sync -f "${'$'}uv_bin" && maidroid_check_uv "${'$'}uv_bin" &&
                         printf "[uv] installed: %s\n" "${'$'}uv_version"
                 }
 
@@ -185,7 +191,8 @@ internal object MaiBotScripts {
                 printf "uv 安装失败：官方源和所有 GitHub 镜像都没能装上可运行的 uv，请检查网络后重试\n"
                 exit 1
                 """.trimIndent()
-            ).joinToString("\n")
+            ).joinToString("\n"),
+            installsUv = true
         )
     }
 
@@ -379,10 +386,9 @@ internal object MaiBotScripts {
      * 省掉 script 伪终端与 uv 包装进程占用的幻影进程名额；依赖 PYTHONUNBUFFERED=1 按行实时刷新输出。
      * 仅在 .venv 缺失时回退 exec uv run python bot.py；启动前需要注入 MaiBotAgreement 的协议 hash。
      */
-    fun launch(gitHubMirrors: List<GitHubMirror> = GitHubMirrors.ALL): ContainerScript = ContainerScript(
-        // 已完成引导的用户也会经过这里。断网回退失败时仍可直启已有 Python，禁止用错误版本同步。
-        body = "(\n${installUv(gitHubMirrors).body}\n) || " +
-            "{ printf '[uv] 版本修复失败，下次启动重试\\n'; [ -x '$MAIBOT_DIR/.venv/bin/python' ] || exit 1; }; " +
+    fun launch(): ContainerScript = ContainerScript(
+        // 正常路径直接执行已有 Python，不检查网络、不等待 uv 回退。
+        body =
             "${uvPrelude()}; cd ${shellQuote(MAIBOT_DIR)} || exit 1; " +
             "if [ -d ${shellQuote("$MAIBOT_DIR/.venv")} ]; then " +
             "chmod u+rx ${shellQuote("$MAIBOT_DIR/.venv")} ${shellQuote("$MAIBOT_DIR/.venv/bin")} 2>/dev/null || true; " +
@@ -391,7 +397,7 @@ internal object MaiBotScripts {
             "PATH=${shellQuote("$MAIBOT_DIR/.venv/bin")}:\"\$PATH\"; " +
             "if [ -x ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} ]; then " +
             "exec ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} bot.py; " +
-            "else exec \"\$HOME/.local/bin/uv\" run python bot.py; fi",
+            "else ${requireUvScript()}; exec uv run python bot.py; fi",
         workingDirectory = MAIBOT_DIR,
         excludeTopCpuCluster = true
     )

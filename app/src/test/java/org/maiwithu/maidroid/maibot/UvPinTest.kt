@@ -23,11 +23,14 @@ class UvPinTest {
         org.junit.Assume.assumeTrue(File(shell).isFile)
         val mirrors = listOf(GitHubMirror("直连", ""))
         val body = MaiBotScripts.installUv(mirrors).body
-        val launch = MaiBotScripts.launch(mirrors).body.replace("/opt/MaiBot", ".")
+        val launch = MaiBotScripts.launch().body.replace("/opt/MaiBot", ".")
+        assertTrue("启动不能等待网络", "curl " !in launch && "uv-installer" !in launch)
         // 隔离 HOME，用本地脚本模拟官方安装器，禁止实际联网。
         val fixture = """
             HOME="${'$'}(mktemp -d)" || exit 1
             export HOME
+            # Git Bash 不支持 Linux 的文件 fsync，单独验证安装、替换和启动顺序。
+            case "$(uname)" in MINGW*|MSYS*) sync() { return 0; } ;; esac
             trap 'rm -rf "${'$'}HOME"' EXIT
             cd "${'$'}HOME" || exit 1
             mkdir -p "${'$'}HOME/.local/bin"
@@ -59,7 +62,10 @@ class UvPinTest {
             )
             result=${'$'}?
             if [ "${'$'}1" = 0.13.0 ] && [ -f "${'$'}HOME/fetched" ]; then exit 3; fi
-            if [ "${'$'}3" = launch ] && [ ! -f started ]; then exit 5; fi
+            if [ "${'$'}3" = launch ]; then
+                [ -f started ] && [ ! -f fetched ] || exit 5
+                exit "${'$'}result"
+            fi
             if [ "${'$'}result" != 0 ] || [ "${'$'}2" = offline ]; then
                 "${'$'}bin" --version | grep -F "uv ${'$'}1 (" || exit 6
             else

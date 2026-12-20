@@ -45,6 +45,7 @@ internal enum class MaiBotUpdatePhase {
 internal enum class MaiBotUpdateAction {
     Check,
     Apply,
+    Restore,
     Switch
 }
 
@@ -264,6 +265,82 @@ internal class MaiBotUpdateManager(
      */
     fun switchChannel(channel: MaiBotChannel) = startStoppedUpdate(MaiBotUpdateAction.Switch, channel)
 
+    // 修复不依赖现有 Git 或 Python。先准备新环境，停机窗口只覆盖数据复制、校验和目录切换。
+    fun restoreOfficial(channel: MaiBotChannel) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            beginAction(MaiBotUpdatePhase.Updating, "正在准备恢复官方安装...")
+            val failure = try {
+                prepareOfficial(channel)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Failure(FailureStep.UpdateReset, "恢复官方安装失败：${e.message ?: e.javaClass.simpleName}")
+            }
+            if (failure != null) {
+                fail(MaiBotUpdateAction.Restore, failure)
+            } else {
+                _state.update { it.copy(phase = MaiBotUpdatePhase.Updated, progressText = null) }
+            }
+        }
+    }
+
+    private suspend fun prepareOfficial(channel: MaiBotChannel): Failure? {
+        val install = OfficialInstall(paths.rootfsDir)
+        withContext(Dispatchers.IO) { readiness.containerProblem() }?.let {
+            return Failure(FailureStep.UpdatePrecheck, it)
+        }
+        NetworkStatus.read(appContext).offlineFailure(FailureStep.UpdateFetch)?.let { return it }
+        withContext(Dispatchers.IO) { install.prepare() }
+        try {
+            return buildOfficial(install, channel)
+        } finally {
+            withContext(Dispatchers.IO) {
+                runCatching { install.discardStaged() }.onFailure {
+                    TerminalLog.append("$LOG_PREFIX 临时目录待下次重试清理：${it.message}")
+                }
+            }
+        }
+    }
+
+    private suspend fun buildOfficial(install: OfficialInstall, channel: MaiBotChannel): Failure? {
+        StorageSpace.shortageFailure(
+            FailureStep.UpdatePrecheck, paths.appFilesDir,
+            StorageSpace.MAIBOT_CLONE_BYTES + StorageSpace.MAIBOT_DEPENDENCIES_BYTES, "准备官方源码和独立环境"
+        )?.let { return it }
+
+        showProgress(MaiBotUpdatePhase.Updating, "正在获取官方${channel.label}源码，当前安装保持不变...")
+        val clone = MaiBotUpdateScripts.cloneOfficial(channel, mirrors.resolveGitHubMirrors())
+        val result = runCommand(install.isolated(clone))
+        if (!result.success) return failureOf(FailureStep.MaiBotClone, result.summary(), result.output)
+        installDependencies(install)?.let { return it }
+        showProgress(MaiBotUpdatePhase.Updating, "正在停止麦麦，复制配置、数据库和插件...")
+        return try {
+            maiBotProcess.runWhileStopped {
+                withContext(Dispatchers.IO) { install.copyUserData() }
+                showProgress(MaiBotUpdatePhase.Updating, "正在验证新环境和数据库版本...")
+                val verified = runCommand(install.isolated(MaiBotUpdateScripts.verifyOfficial()))
+                val report = parseMaiBotUpdateReport(verified.output)
+                maiBotDatabaseDowngradeMessage(report, channel)?.let {
+                    return@runWhileStopped Failure(FailureStep.UpdateReset, it, FailureCause.DatabaseDowngrade)
+                }
+                if (!verified.success || report.installed == null || report.branch != channel.branch) {
+                    return@runWhileStopped failureOf(FailureStep.UpdateReset, "验证失败：${verified.summary()}", verified.output)
+                }
+                val backup = withContext(Dispatchers.IO) {
+                    check(flushFileSystems()) { "新环境写入存储失败，保留原目录" }
+                    install.publish()
+                }
+                TerminalLog.append("$LOG_PREFIX 已恢复官方安装，原目录备份在 /opt/${backup.name}")
+                _state.update { it.copy(latest = report.installed) }
+                applyReport(report)
+                null
+            }
+        } finally {
+            restartMaiBot()
+        }
+    }
+
     // 应用更新和切换通道共用：（切换时先预检）停止麦麦 -> 拉取（目标通道的分支，或当前分支）并硬重置 -> 重装依赖 -> 无论成败都重启麦麦。
     private fun startStoppedUpdate(action: MaiBotUpdateAction, target: MaiBotChannel?) {
         if (job?.isActive == true) return
@@ -349,7 +426,7 @@ internal class MaiBotUpdateManager(
     /**
      * MaiDroid 更新后第一次启动时自动升级 MaiBot，唤醒页上显示进度；挂起到整个过程结束
      * （过程本身在更新管理器自己的作用域里跑，界面关掉也会做完）。
-     * 全程拦住麦麦的启动（唤醒页的自动唤醒、服务的启动请求都不会把它拉起来）：
+     * 检查期间允许旧环境继续运行，仅在实际切换或续装时停机。
      * 拉取上游 -> 有新版本或源码被改过就还原改动、切到上游、重装依赖 -> 放开并拉起麦麦。
      * 已是最新就直接拉起；拉取失败不打扰，照常拉起现在的版本，之后的启动检查和设置页里都还能更新；
      * 更新失败时弹出 MaiBot 更新弹窗说明原因，可以重试。
@@ -367,12 +444,12 @@ internal class MaiBotUpdateManager(
             } else {
                 beginAction(MaiBotUpdatePhase.Checking, "MaiDroid 已更新，正在检查 MaiBot 新版本...")
                 TerminalLog.append("")
-                TerminalLog.append("$LOG_PREFIX MaiDroid 已更新，启动麦麦前先把 MaiBot 升级到上游最新版本")
+                TerminalLog.append("$LOG_PREFIX MaiDroid 已更新，后台检查 MaiBot 上游版本")
             }
-            // 先进入维护再做任何耗时操作：这一句在启动时同步执行，唤醒页随后发来的启动请求都会被拦下。
+            // 只有上次更新未完成时才需要在启动前进入维护。
             // 不论结果如何（包括意外异常）最后都拉起麦麦
             val outcome = try {
-                maiBotProcess.runWhileStopped { if (resuming) resumeWhileStopped() else autoUpdateWhileStopped() }
+                if (resuming) maiBotProcess.runWhileStopped { resumeWhileStopped() } else checkAndAutoUpdate()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -417,8 +494,8 @@ internal class MaiBotUpdateManager(
         updateJob.join()
     }
 
-    // 自动升级在维护期间做的事：检查 -> （需要时）还原并切到上游、重装依赖。拉取失败、已是最新且没改过源码时不动源码。
-    private suspend fun autoUpdateWhileStopped(): AutoUpdateOutcome {
+    // 后台检查，确认需要更新后才进入维护：检查 -> （需要时）还原并切到上游、重装依赖。拉取失败、已是最新且没改过源码时不动源码。
+    private suspend fun checkAndAutoUpdate(): AutoUpdateOutcome {
         validationError()?.let { return AutoUpdateOutcome.Skipped(it) }
         (NetworkStatus.read(appContext).offlineFailure(FailureStep.UpdateFetch) ?: updateSpaceShortage())?.let {
             return AutoUpdateOutcome.Skipped(it.message)
@@ -443,14 +520,18 @@ internal class MaiBotUpdateManager(
                 "$LOG_PREFIX 已是最新版本，但有 ${report.localChangeCount} 个源码文件被改动过，还原为上游版本"
             }
         )
-        return updateWhileStopped()?.let { AutoUpdateOutcome.Failed(it) } ?: AutoUpdateOutcome.Updated
+        // 如果后台仍在下载 uv，先等它就绪再停机。断网时保持旧源码与环境成套可用。
+        showProgress(MaiBotUpdatePhase.Checking, "正在确认更新所需的 uv 版本...")
+        val uv = runCommand(MaiBotDependencyStep.Uv.script(gitHubMirrors))
+        if (!uv.success) return AutoUpdateOutcome.Skipped(MaiBotDependencyStep.Uv.failureMessage(uv))
+        return maiBotProcess.runWhileStopped { updateWhileStopped() }?.let { AutoUpdateOutcome.Failed(it) } ?: AutoUpdateOutcome.Updated
     }
 
     /**
-     * 接着做完上次被打断的更新：照记录切源码（不联网）-> 重装依赖。做完不论成败都删掉记录，
+     * 接着做完上次被打断的更新：照记录切源码（不联网）-> 重装依赖。成功才删掉记录，
      * 失败时由调用方弹出更新弹窗说明原因，用户可以在里面重新更新。
      */
-    private suspend fun resumeWhileStopped(): AutoUpdateOutcome = try {
+    private suspend fun resumeWhileStopped(): AutoUpdateOutcome {
         val result = runCommand(MaiBotUpdateScripts.resumeInterrupted())
         applyReport(parseMaiBotUpdateReport(result.output))
         val failure = if (result.success) {
@@ -458,19 +539,24 @@ internal class MaiBotUpdateManager(
         } else {
             failureOf(FailureStep.UpdateReset, "接着做完上次的更新失败：${result.summary()}", result.output)
         }
-        failure?.let { AutoUpdateOutcome.Failed(it) } ?: AutoUpdateOutcome.Updated
-    } finally {
-        withContext(Dispatchers.IO) { pendingFile.delete() }
+        if (failure != null) return AutoUpdateOutcome.Failed(failure)
+        completePendingUpdate()
+        return AutoUpdateOutcome.Updated
     }
 
     /**
      * target 为空时更新当前分支，否则切到该通道的分支。返回带错误码的失败原因，成功返回 null。
-     * 一路做完（不论成败）删掉脚本写下的“更新做到一半”记录；只有进程中途死掉时它才会留下来。
+     * 断网、强退或刷盘失败都保留记录，等依赖同步成功再删除。
      */
-    private suspend fun updateWhileStopped(target: MaiBotChannel? = null): Failure? = try {
-        switchSourceAndInstall(target)
-    } finally {
-        withContext(Dispatchers.IO) { pendingFile.delete() }
+    private suspend fun updateWhileStopped(target: MaiBotChannel? = null): Failure? {
+        val failure = switchSourceAndInstall(target)
+        if (failure == null) completePendingUpdate()
+        return failure
+    }
+
+    private suspend fun completePendingUpdate() = withContext(Dispatchers.IO) {
+        check(flushFileSystems()) { "更新尚未写入存储，保留续装记录" }
+        check(!pendingFile.exists() || pendingFile.delete()) { "无法清除续装记录" }
     }
 
     private suspend fun switchSourceAndInstall(target: MaiBotChannel?): Failure? {
@@ -499,12 +585,13 @@ internal class MaiBotUpdateManager(
 
     // 源码切换后按 OOBE 同样的三步重装依赖：uv 和 Python 已就绪时脚本会立刻跳过，
     // 兜底处理 uv 被误删、上游改了 Python 版本要求的情况；最后 uv sync 按新的依赖同步。
-    private suspend fun installDependencies(): Failure? {
+    private suspend fun installDependencies(install: OfficialInstall? = null): Failure? {
         val gitHubMirrors = mirrors.resolveGitHubMirrors(allowSpeedTest = true)
         val pyPiMirrors = mirrors.resolvePyPiMirrors(allowSpeedTest = true)
         for (step in MaiBotDependencyStep.entries) {
             showProgress(MaiBotUpdatePhase.Updating, step.progressText)
-            val result = runCommand(step.script(gitHubMirrors = gitHubMirrors, pyPiMirrors = pyPiMirrors))
+            val script = step.script(gitHubMirrors = gitHubMirrors, pyPiMirrors = pyPiMirrors)
+            val result = runCommand(install?.isolated(script) ?: script)
             if (!result.success) return step.failure(result)
         }
         return null
@@ -527,7 +614,7 @@ internal class MaiBotUpdateManager(
         when {
             containerProblem != null -> containerProblem
             !readiness.isMaiBotSourceReady() -> "MaiBot 源码尚未安装"
-            !paths.maiBotGitDir.exists() -> "MaiBot 目录不是 Git 仓库，无法在线更新"
+            !paths.maiBotGitDir.exists() -> "MaiBot 目录缺少 Git 信息，请在设置的“MaiBot 更新”中选择“恢复官方安装”"
             else -> null
         }
     }

@@ -17,6 +17,7 @@ import org.maiwithu.maidroid.diagnostics.logLatestProcessExitSummary
 import org.maiwithu.maidroid.maibot.MaiBotConsoleLogRotator
 import org.maiwithu.maidroid.maibot.MaiBotProcessSupervisor
 import org.maiwithu.maidroid.maibot.update.MaiBotUpdateManager
+import org.maiwithu.maidroid.maibot.update.OfficialInstall
 import org.maiwithu.maidroid.oobe.OobeSetupManager
 import org.maiwithu.maidroid.permission.hasExternalStoragePermission
 import org.maiwithu.maidroid.pet.DesktopPetManager
@@ -81,6 +82,11 @@ internal class AppDependencies(context: Context) {
 
     // ── 容器运行时：路径、就绪检查、命令执行与全链路镜像源测速 ───────────
     val runtimePaths = RuntimePaths.from(appContext)
+    init {
+        // 开机广播也能先于界面启动麦麦，必须在任何入口使用安装目录前收尾。
+        runCatching { OfficialInstall(runtimePaths.rootfsDir).recover() }
+            .onFailure { TerminalLog.append("[官方恢复] 目录切换未完成，原文件已保留：${it.message}") }
+    }
     val runtimeReadiness = RuntimeReadiness(runtimePaths)
     val commandRunner = ContainerCommandRunner(runtimePaths) {
         hasExternalStoragePermission(appContext)
@@ -94,7 +100,7 @@ internal class AppDependencies(context: Context) {
     }
     val maiBotProcess: MaiBotProcessSupervisor by lazy {
         maiBotConsoleLogRotator // 先保证控制台日志轮转跑起来
-        MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner, mirrorManager)
+        MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner, mirrorManager, networkMonitor)
     }
     val containerSsh: ContainerSshManager by lazy {
         ContainerSshManager(settings, runtimeReadiness, commandRunner, mirrorManager)

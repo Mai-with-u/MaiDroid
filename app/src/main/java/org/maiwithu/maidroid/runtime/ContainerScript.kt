@@ -21,7 +21,9 @@ internal data class ContainerScript(
     /** true 时排除最高频 CPU 簇，让这条命令的整棵进程树留在中小核上省电（见 ProotCommand.excludeTopCpuClusterPrelude）。 */
     val excludeTopCpuCluster: Boolean = false,
     /** 需要由 proot 额外挂载进容器的文件或目录列表（文件不存在时自动跳过）。 */
-    val extraBinds: List<ContainerBindMount> = emptyList()
+    val extraBinds: List<ContainerBindMount> = emptyList(),
+    /** 后台回退、引导和更新共用一把安装锁，避免同时替换 uv 与 uvx。 */
+    val installsUv: Boolean = false
 )
 
 /** 把任意字符串包成单引号 shell 字面量，内部的单引号按 '"'"' 转义。 */
