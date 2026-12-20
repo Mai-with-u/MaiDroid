@@ -94,7 +94,7 @@ internal class AppDependencies(context: Context) {
     }
     val maiBotProcess: MaiBotProcessSupervisor by lazy {
         maiBotConsoleLogRotator // 先保证控制台日志轮转跑起来
-        MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner)
+        MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner, mirrorManager)
     }
     val containerSsh: ContainerSshManager by lazy {
         ContainerSshManager(settings, runtimeReadiness, commandRunner, mirrorManager)

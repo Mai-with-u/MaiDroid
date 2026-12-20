@@ -235,7 +235,7 @@ internal fun OobeFlowScreen(
         TerminalOutputScreen(
             visible = terminalVisible && currentStep != OobeStep.Permissions && !useEmbeddedTerminal,
             logs = setupState.commandLogs,
-            enableInteractiveShell = false,
+            enableInteractiveShell = setupState.canOpenShell,
             onDismiss = {
                 terminalVisible = false
                 embeddedTerminalDefaultApplied = true
@@ -623,6 +623,7 @@ private fun AdaptiveOobeLayout(
                 if (terminal.showEmbedded) {
                     TerminalOutputPanel(
                         logs = content.setupState.commandLogs,
+                        enableInteractiveShell = content.setupState.canOpenShell,
                         onDismiss = terminal.onToggle,
                         modifier = Modifier
                             .fillMaxWidth()

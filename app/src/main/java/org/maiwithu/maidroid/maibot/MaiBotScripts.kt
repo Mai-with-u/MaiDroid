@@ -14,17 +14,14 @@ import org.maiwithu.maidroid.runtime.shellQuote
 
 /**
  * MaiBot 本体在容器里的安装与运行脚本，对应上游 installation.md 的手动步骤：
- * 克隆源码 -> 安装 uv -> 准备 Python 解释器 -> uv sync 装依赖 -> uv run python bot.py 启动。
+ * 克隆源码 -> 安装 uv -> 准备 Python 解释器 -> uv sync 装依赖 -> 直接启动虚拟环境内的 Python。
  */
 internal object MaiBotScripts {
     const val REPOSITORY_URL = "https://github.com/Mai-with-u/MaiBot.git"
 
-    // MaiBot 的 requires-python 只写了 >=3.12，没有上限也没有 .python-version，uv 会自动选最新的 Python。
-    // 新版 Python 刚发布时，pydantic-core、pyarrow、zstandard 等包在 aarch64 上还没有预编译包，
-    // uv 只能退回源码编译，而容器里没有 C 编译器和 Rust，uv sync 会直接失败。
-    // 这里把范围压在 3.12~3.13：全新安装时 uv 选其中最新的 3.13（与上游 Dockerfile 一致），
-    // 已经装好 3.12 的旧环境也不会被重建。
-    const val UV_PYTHON_REQUEST = ">=3.12,<3.14"
+    // Python 对齐 Docker 的次版本。PRoot 下单独固定 uv，避免上游更新改变文件复制行为。
+    const val UV_PYTHON_REQUEST = "3.13"
+    const val UV_VERSION = "0.13.0"
 
     // 停止时等 Runner 退出的上限：Runner 最多等 Worker 关闭 60 秒，超时强杀 Worker 后再等 5 秒回收
     // （MaiBot 的 WORKER_SHUTDOWN_TIMEOUT），所以 Runner 最晚约 65 秒退出，这里再留一些余量。
@@ -33,9 +30,9 @@ internal object MaiBotScripts {
     private const val MAIBOT_DIR = InContainerPaths.MAIBOT_DIR
 
     // uv 官方安装脚本（会跳转到 releases.astral.sh），以及 GitHub 发布页上的同一份，后者可以经镜像下载。
-    private const val UV_INSTALLER_URL = "https://astral.sh/uv/install.sh"
+    private const val UV_INSTALLER_URL = "https://astral.sh/uv/$UV_VERSION/install.sh"
     private const val UV_INSTALLER_GITHUB_URL =
-        "https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh"
+        "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-installer.sh"
 
     // uv 下载 Python 时 UV_PYTHON_INSTALL_MIRROR 替换的就是这个前缀。
     private const val PYTHON_DOWNLOAD_GITHUB_URL =
@@ -65,7 +62,7 @@ internal object MaiBotScripts {
     )
 
     /**
-     * 用 uv 官方安装脚本把 uv 装到 /root/.local/bin；已有能运行的 uv 就直接跳过。
+     * 用 uv 官方安装脚本把 uv 装到 /root/.local/bin；仅精确匹配目标版本时跳过。
      * 按 [gitHubMirrors] 顺序决定的首选策略下载脚本与 binary：
      * - 直连排首位时优先 astral.sh / 官方源，失败再试镜像；
      * - 加速镜像排首位时先按测速或用户选定的代理顺序安装，全部失败再兜底 official，避免卡等官方超时。
@@ -133,7 +130,14 @@ internal object MaiBotScripts {
                 GitHubMirrors.shellFunctions(ordered),
                 """
                 uv_bin="${'$'}HOME/.local/bin/uv"
-                if uv_version="${'$'}("${'$'}uv_bin" --version 2>/dev/null)"; then
+                maidroid_check_uv() {
+                    uv_version="${'$'}("${'$'}1" --version 2>/dev/null)" || return 1
+                    case "${'$'}uv_version" in
+                        "uv $UV_VERSION"|"uv $UV_VERSION "*) return 0 ;;
+                        *) printf "[uv] 需要 $UV_VERSION，实际为 %s\n" "${'$'}uv_version"; return 1 ;;
+                    esac
+                }
+                if maidroid_check_uv "${'$'}uv_bin"; then
                     printf "[uv] already installed: %s\n" "${'$'}uv_version"
                     exit 0
                 fi
@@ -159,8 +163,14 @@ internal object MaiBotScripts {
 
                 maidroid_install_uv_via() {
                     printf "[uv] installing via %s\n" "${'$'}1"
-                    UV_INSTALLER_GITHUB_BASE_URL="${'$'}2" sh "${'$'}installer" &&
-                        uv_version="${'$'}("${'$'}uv_bin" --version)" &&
+                    # 先在临时目录核验，镜像出错时保留旧工具。
+                    stage="${'$'}(mktemp -d "${'$'}work_dir/bin.XXXXXX")" || return 1
+                    UV_UNMANAGED_INSTALL="${'$'}stage" UV_INSTALLER_GITHUB_BASE_URL="${'$'}2" sh "${'$'}installer" &&
+                        maidroid_check_uv "${'$'}stage/uv" &&
+                        mkdir -p "${'$'}HOME/.local/bin" &&
+                        mv -f "${'$'}stage/uvx" "${'$'}HOME/.local/bin/uvx" &&
+                        mv -f "${'$'}stage/uv" "${'$'}uv_bin" &&
+                        maidroid_check_uv "${'$'}uv_bin" &&
                         printf "[uv] installed: %s\n" "${'$'}uv_version"
                 }
 
@@ -369,8 +379,11 @@ internal object MaiBotScripts {
      * 省掉 script 伪终端与 uv 包装进程占用的幻影进程名额；依赖 PYTHONUNBUFFERED=1 按行实时刷新输出。
      * 仅在 .venv 缺失时回退 exec uv run python bot.py；启动前需要注入 MaiBotAgreement 的协议 hash。
      */
-    fun launch(): ContainerScript = ContainerScript(
-        body = "${uvPrelude()}; cd ${shellQuote(MAIBOT_DIR)} && " +
+    fun launch(gitHubMirrors: List<GitHubMirror> = GitHubMirrors.ALL): ContainerScript = ContainerScript(
+        // 已完成引导的用户也会经过这里。断网回退失败时仍可直启已有 Python，禁止用错误版本同步。
+        body = "(\n${installUv(gitHubMirrors).body}\n) || " +
+            "{ printf '[uv] 版本修复失败，下次启动重试\\n'; [ -x '$MAIBOT_DIR/.venv/bin/python' ] || exit 1; }; " +
+            "${uvPrelude()}; cd ${shellQuote(MAIBOT_DIR)} || exit 1; " +
             "if [ -d ${shellQuote("$MAIBOT_DIR/.venv")} ]; then " +
             "chmod u+rx ${shellQuote("$MAIBOT_DIR/.venv")} ${shellQuote("$MAIBOT_DIR/.venv/bin")} 2>/dev/null || true; " +
             "fi; " +
@@ -378,7 +391,7 @@ internal object MaiBotScripts {
             "PATH=${shellQuote("$MAIBOT_DIR/.venv/bin")}:\"\$PATH\"; " +
             "if [ -x ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} ]; then " +
             "exec ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} bot.py; " +
-            "else exec uv run python bot.py; fi",
+            "else exec \"\$HOME/.local/bin/uv\" run python bot.py; fi",
         workingDirectory = MAIBOT_DIR,
         excludeTopCpuCluster = true
     )
@@ -424,9 +437,9 @@ internal object MaiBotScripts {
     // 接在 uvPrelude 后面：uv 跑不起来就直接用中文说明退出，不让后面的命令只留下一句 uv: not found。
     private fun requireUvScript(): String =
         """
-        if ! uv --version >/dev/null 2>&1; then
-            printf "找不到可用的 uv，请重试\n"
-            exit 127
-        fi
+        case "${'$'}(uv --version 2>/dev/null)" in
+            "uv $UV_VERSION"|"uv $UV_VERSION "*) ;;
+            *) printf "找不到 uv $UV_VERSION，请重试\n"; exit 127 ;;
+        esac
         """.trimIndent()
 }

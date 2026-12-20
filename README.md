@@ -24,7 +24,7 @@ MaiBot 是 Python 项目，要在 Linux 环境里跑。MaiDroid 的 APK 里带�
 - 自动备份：支持按每 6/12 小时、每日或每周定时备份 MaiBot 配置、记忆库、插件及 QQ 协议端数据，支持默认 `/sdcard/MaiDroid/Backups` 与自定义 SAF 目录双模式。
 - 外观与镜像源：支持跟随系统 / 浅色 / OLED 纯黑深色外观；GitHub、Debian APT 与 PyPI 镜像源支持自动测速择优、固定预设或手动填入自定义地址。
 - 更新：设置页可以直接更新容器里的 MaiBot，也能检查、下载并安装 MaiDroid 自己的新版本。
-- 看日志与本地终端：终端页汇总容器里所有进程的输出，可以筛选、暂停、多选复制；向右滑动或切换顶栏即可进入容器内交互式 bash，无需电脑或 SSH 也能现场排障。
+- 看日志与本地终端：终端页汇总容器里所有进程的输出，可以筛选、暂停、多选复制；基础容器就绪后，在安装引导或主页的终端页横滑或切换顶栏，确认风险后即可进入交互式 bash，无需电脑或 SSH 也能现场排障。
 - 看文件：系统“文件”应用的侧边栏里会出现“MaiBot”和“MaiDroid 容器”两个位置，MT 管理器这类支持 SAF 的文件管理器也能添加。
 - 容器 SSH（可选）：在设置页打开后，可以用电脑连进容器排查问题。
 
@@ -123,7 +123,7 @@ flowchart TB
 
 | 进程 | 位置 | 端口 | 谁看守 |
 | --- | --- | --- | --- |
-| MaiBot | 容器的 `/opt/MaiBot`，用 `uv run python bot.py` 启动 | WebUI 在 `127.0.0.1:8001` | `MaiBotProcessSupervisor`：意外退出后隔 5 秒重启，之后翻倍，最长隔 1 分钟 |
+| MaiBot | 容器的 `/opt/MaiBot`，用 uv 0.13.0 同步依赖，直接用 `.venv/bin/python bot.py` 启动 | WebUI 在 `127.0.0.1:8001` | `MaiBotProcessSupervisor`：意外退出后隔 5 秒重启，之后翻倍，最长隔 1 分钟 |
 | NapCat 和 LinuxQQ | 容器的 `/root/napcat` | OneBot WebSocket 在 `127.0.0.1:8095`，NapCat 自己的管理页在 `127.0.0.1:6099` | `NapCatProcessSupervisor`：意外退出按 5 秒起翻倍整树重启，连续 3 次仍不稳后停下等手动处理 |
 | SnowLuma 和 LinuxQQ（和 NapCat 二选一） | 容器的 `/root/snowluma` | OneBot WebSocket 同样在 `127.0.0.1:8095`，SnowLuma 管理页默认在 `127.0.0.1:5099` | `SnowLumaProcessSupervisor`：容器内先尝试原地重启 Node 保登录态，整树意外退出按 5 秒起翻倍重启，连续 3 次后挂起冷却 10 分钟再自动重试 |
 | sshd | 容器内，设置页打开才启动 | 默认 2222 | `ContainerSshManager` |

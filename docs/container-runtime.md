@@ -149,20 +149,22 @@ Debian rootfs 出厂时区是 `Etc/UTC`，麦麦按容器时间报时，国内�
 
 装 uv、准备 Python 解释器、装依赖包三步由 `MaiBotDependencyStep` 定义，OOBE 和在线更新共用。三段脚本都能重复执行，已经就绪的部分会自己跳过：
 
-1. **装 uv**：先把官方安装脚本下载成文件（`astral.sh/uv/install.sh`，拿不到就经 GitHub 镜像取发布页上的同一份 `uv-installer.sh`），确认是 shell 脚本（以 `#!` 开头、提到 `astral-sh/uv`，不依赖安装脚本内部写法）再执行。安装先走官方下载源（releases.astral.sh、github.com），失败后把 `UV_INSTALLER_GITHUB_BASE_URL` 依次换成各 GitHub 镜像重试；安装脚本里带着安装包的 sha256，经镜像下载的包也会校验。每次装完都跑 `uv --version`，能运行才算成功。
+1. **装 uv**。OOBE、在线更新和每次启动 MaiBot 时都检查 `/root/.local/bin/uv --version`。只有 0.13.0 可以跳过下载。其他版本或文件缺失时，按所选源获取 [官方版本安装器](https://astral.sh/uv/0.13.0/install.sh) 或 GitHub 对应版本的 `uv-installer.sh`，用 `UV_UNMANAGED_INSTALL` 装到临时目录，核对版本再替换 uv 和 uvx。启动时修复失败会保留已有 Python 环境并在下次启动重试。安装和更新遇到版本不符会停止，不会改用 pip 或手动创建 venv。
 2. **准备 Python**：在 `/tmp` 下 `uv python find` 找到符合 `UV_PYTHON` 的解释器就跳过（避开 MaiBot 目录里装到一半的 `.venv`）；否则 `uv python install`，官方源失败后用 `UV_PYTHON_INSTALL_MIRROR` 依次换成各 GitHub 镜像（含直连）。
 3. **装依赖包**：`uv sync`。下载失败（连不上、超时、镜像缺包）时删掉记着旧源地址的 `uv.lock`，用 `UV_INDEX` 依次换清华、腾讯云、中科大 PyPI 镜像重试，换成功的源写进 `/root/.maidroid/pypi-index`（换回 MaiBot 自带的源就删掉它）；不是下载问题、也不是依赖冲突或编译失败时，`.venv` 可能坏了（装到一半被打断、Python 换了版本），删掉重建一次。
+
+上游 [main](https://github.com/Mai-with-u/MaiBot/blob/main/Dockerfile) 和 [dev](https://github.com/Mai-with-u/MaiBot/blob/dev/Dockerfile) 的镜像还固定了构建 WebUI 的 Bun 1.2.23 和各基础镜像的摘要。MaiDroid 不执行 Bun 构建，也不拉取这些镜像。Docker 的第二次同步使用第一阶段生成的 `uv.lock`，手机端直接从源码同步并允许切换 PyPI 镜像，不能假定已有这份锁文件。PRoot 下的 uv 版本由 `MaiBotScripts.UV_VERSION` 单独维护。
 
 几点约定：
 
 - 不能写成 `curl … | sh`：管道的退出码只看 `sh`，curl 下载失败时 `sh` 读到空脚本照样返回 0，安装被当成成功，到 `uv sync` 才报 `uv: not found`。
 - uv 安装脚本自己调 curl 时不设超时，镜像卡住会一直等。装 uv 的脚本用临时 `.curlrc`（`CURL_HOME`）给其中所有 curl 加上：20 秒连不上、或连续 30 秒低于 1 KB/s 就换下一个来源。uv 自己下载 Python 和包时有内置的超时和重试。
-- 后两步开头先确认 uv 能运行，不能运行就打印中文原因、以 127 退出，不会只留下一句 `uv: not found`。
+- 后两步开头先确认 uv 版本正确，检查失败就打印中文原因、以 127 退出，不会只留下一句 `uv: not found`。
 - 失败文案：前两步的脚本退出前会自己打印中文原因（最后一行）；`uv sync` 的原因由 `uvErrorSummary` 从 uv 输出里挑第一条 `error:`/`×` 行和最后一条 `cause:`/`╰─▶` 行拼成。uv 报错后面常跟着 `hint:`，只取最后一行会丢掉真正的错误。换源、重建重试过时只看最后一行 `[自动修复]` 之后，那才是最后一次尝试。
 
 ### uv 的参数
 
-`MaiBotScripts` 里所有 uv 命令共用一段前缀：`UV_PYTHON` 限定 Python 的版本范围，具体范围见 `MaiBotScripts.UV_PYTHON_REQUEST`（不放开上限，因为新版 Python 刚出时 aarch64 上很多包没有预编译轮子，容器里又没有编译器）、`UV_NO_DEV=1`（跳过测试依赖）、`UV_LINK_MODE=copy`，以及装依赖时换过 PyPI 源的 `UV_INDEX`（从 `/root/.maidroid/pypi-index` 读）。安装依赖和启动时 `uv run` 的自动同步用同一套参数，否则会反复重建 `.venv`，或者按 MaiBot 自带的源重新解析。
+`MaiBotScripts` 里所有 uv 命令共用一段前缀：`UV_PYTHON=3.13`（与 MaiBot 正式版、测试版 Dockerfile 的 Python 次版本一致）、`UV_NO_DEV=1`（跳过测试依赖）、`UV_LINK_MODE=copy`，以及装依赖时换过 PyPI 源的 `UV_INDEX`（从 `/root/.maidroid/pypi-index` 读）。安装依赖和启动时 `uv run` 的自动同步用同一套参数，否则会反复重建 `.venv`，或者按 MaiBot 自带的源重新解析。
 
 容器里 `uv sync` 后 `uv.lock` 必然被改写（源地址换成镜像），`git status` 会一直显示它被修改，这不是用户改动。
 
@@ -222,6 +224,8 @@ OOBE 用浅克隆，`origin` 可能是早已失效的镜像地址，所以更新
 - **MaiDroid 更新后的自动升级**（`updateAfterAppUpgrade`）：MaiDroid 刚更新过的第一次启动，在唤醒页上先 `runWhileStopped` 拦住麦麦的启动 -> 检查 -> 有新版本或源码被改过就按“更新”的流程切到上游、重装依赖 -> 拉起麦麦。拉取失败照常启动现在的版本；升级到一半失败才弹窗。是否“刚更新过”的判断在 `shouldAutoUpdateMaiBot`，设置页“应用版本”弹窗底部可以关掉。
 
 ## 容器 SSH 与本地交互终端（`ssh/`、`terminal/`）
+
+基础容器就绪后，首次引导的全屏日志页和大屏嵌入面板都能进入终端，无需等待 Git、curl 或 Python 安装成功。每次切入交互终端或开启 SSH 都需要确认风险。查看日志和关闭 SSH 不需要确认。
 
 - **本地交互终端**（`terminal/ContainerShellManager` + `ProotCommand.interactiveShell`）：主页打开终端页后向右滑动或切换顶栏「输出 | 终端」，无需开 sshd 即可直接在手机上经 Termux 终端引擎操作容器内交互式 bash；会话懒启动并在转屏与重进时保活，安全退出时统一关闭。
 - **容器 SSH**（`ssh/`）：设置页可以在容器里开 sshd，方便用电脑连进去排查：

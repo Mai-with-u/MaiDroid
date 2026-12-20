@@ -21,6 +21,7 @@ import org.maiwithu.maidroid.runtime.ContainerCommandRunner
 import org.maiwithu.maidroid.runtime.ProcessExitOutcome
 import org.maiwithu.maidroid.runtime.RequestedExit
 import org.maiwithu.maidroid.runtime.RuntimeFileModes
+import org.maiwithu.maidroid.runtime.MirrorManager
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.RuntimeReadiness
 import org.maiwithu.maidroid.runtime.killOwnMatchingProcesses
@@ -48,6 +49,7 @@ internal class MaiBotProcessSupervisor(
     private val paths: RuntimePaths,
     private val readiness: RuntimeReadiness,
     private val commandRunner: ContainerCommandRunner,
+    private val mirrorManager: MirrorManager,
     private val webUiPortTaken: () -> Boolean = MaiBotWebUi::isPortTaken,
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
@@ -343,8 +345,9 @@ internal class MaiBotProcessSupervisor(
     private fun runProcessOnce(ownGeneration: Int, currentRestartDelayMs: Long): MaiBotRestartDecision? {
         var startedProcess: Process? = null
         return try {
-            val script = MaiBotScripts.launch()
-            appendLog("$LOG_PREFIX Starting: ${commandRunner.commandLine(script).joinToString(" ")}")
+            val script = MaiBotScripts.launch(mirrorManager.currentGitHubMirrors())
+            // 启动脚本含自定义镜像地址，避免把整段命令写入诊断日志。
+            appendLog("$LOG_PREFIX Starting: MaiBot (uv ${MaiBotScripts.UV_VERSION})")
 
             val currentProcess = commandRunner.start(script, MaiBotAgreement.environment(paths))
             val startedAtMs = nowMs()

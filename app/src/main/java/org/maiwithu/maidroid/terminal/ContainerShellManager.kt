@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import org.maiwithu.maidroid.diagnostics.backgroundScope
 import org.maiwithu.maidroid.runtime.ContainerCommandRunner
 import org.maiwithu.maidroid.runtime.InContainerPaths
+import org.maiwithu.maidroid.runtime.RuntimeFileModes
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.RuntimeReadiness
 import java.lang.ref.WeakReference
@@ -223,7 +224,11 @@ internal class ContainerShellManager(
     }
 
     private suspend fun startNewSessionLocked() {
-        val problem = withContext(Dispatchers.IO) { readiness.containerProblem() }
+        // OOBE 可能还没装好 Git 和 curl，交互式 Shell 只依赖基础容器。
+        val problem = withContext(Dispatchers.IO) {
+            RuntimeFileModes.ensureExecutableBits(paths)
+            if (readiness.isBaseRuntimeReady()) null else "基础容器尚未就绪"
+        }
         if (shuttingDown) return
         if (problem != null) {
             _state.update { it.copy(phase = ContainerShellPhase.NotReady(problem), session = null) }

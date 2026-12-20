@@ -61,6 +61,11 @@ internal data class OobeSetupState(
     val commandLogs: List<String> = emptyList(),
     val failure: Failure? = null
 ) {
+    // 只要基础容器能运行，就允许在终端排查 apt 或 MaiBot 安装失败。
+    val canOpenShell: Boolean
+        get() = listOf(OobeTaskKind.DebianRootfs, OobeTaskKind.TermuxBootstrap, OobeTaskKind.Proot)
+            .all { kind -> containerTasks.any { it.kind == kind && it.status == OobeTaskStatus.Done } }
+
     companion object {
         /** 第一次检查容器之前的占位状态：三张容器卡片都在等待，安装卡片都在等容器。 */
         fun beforeFirstCheck(): OobeSetupState = OobeSetupState(

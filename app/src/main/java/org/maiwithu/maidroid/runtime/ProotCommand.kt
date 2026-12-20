@@ -124,6 +124,8 @@ internal class ProotCommand(
     // 交互式本地终端进入容器前的环境整理：保留完整 Debian 工具链与颜色支持，并按 bash -> sh 顺序接管 TTY
     private fun interactiveShellScript(): String =
         shellPrelude() +
+            // 指定目录安装 uv 后不改用户的 shell 配置，交互终端显式加入工具路径。
+            "export PATH=\"\$HOME/.local/bin:\$PATH\"; " +
             "export TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8; " +
             "export PS1='\\[\\e[1;33m\\]maidroid\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]# '; " +
             "if [ -x /bin/bash ]; then export SHELL=/bin/bash; exec /bin/bash -i; " +
