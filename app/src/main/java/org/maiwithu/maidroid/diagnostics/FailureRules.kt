@@ -24,6 +24,9 @@ private val FAILURE_RULES = listOf(
         // 被 OOM killer 结束时，外层 shell 只打印一行 Killed
         extra = listOf(Regex("""^\s*Killed\s*$""", RegexOption.MULTILINE))
     ),
+    rule(FailureCause.RateLimited, "429 Too Many Requests", "HTTP 429"),
+    rule(FailureCause.UvPermission, "Failed to write to the client cache"),
+    rule(FailureCause.UvCopy, "failed to copy file from /root/.cache/uv"),
     rule(FailureCause.UnsupportedCpu, "Exec format error", "cannot execute binary file"),
     // proot ELF loader 无法在兼容沙箱（如纯血鸿蒙卓易通）完成映射时会以固定退出码 182 零输出终止
     rule(FailureCause.ProotLoaderFailed, "命令退出码: 182", "exit code: 182", "exit code 182"),

@@ -1,5 +1,6 @@
 package org.maiwithu.maidroid.maibot
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -380,7 +381,7 @@ internal class MaiBotProcessSupervisor(
             appendLog("$PROCESS_STARTED_LOG (PID: ${currentProcess.pidOrUnknown()})")
 
             repairUvInBackground()
-            currentProcess.inputStream.bufferedReader().useLines { lines ->
+            currentProcess.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { appendLog(it.trimEnd('\r')) }
             }
 

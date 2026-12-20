@@ -44,6 +44,24 @@ class OfficialInstallTest {
     }
 
     @Test
+    fun offlineRepairAndInterruptedPreparationNeverReplaceLiveFiles() {
+        val install = prepared()
+        live.put("pyproject.toml", "original")
+        live.put("custom.py", "local")
+        install.prepare()
+        install.stageCurrentSource()
+        assertFalse(File(install.staged, ".venv").exists())
+        assertFalse(File(install.staged, "bots").exists())
+        assertEquals("local", File(install.staged, "custom.py").readText())
+        install.staged.put(".venv/partial", "partial")
+        reopen().recover()
+        assertEquals("old", File(live, ".venv/old").readText())
+        reopen().prepare()
+        assertFalse(install.staged.exists())
+        assertEquals("memory", File(live, "data/MaiBot.db").readText())
+    }
+
+    @Test
     fun restoreWithoutGitKeepsDataAndFullOriginal() {
         val install = prepared()
         live.put("plugins/bundled/main.py", "old")

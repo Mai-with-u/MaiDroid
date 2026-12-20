@@ -85,10 +85,23 @@ internal class OfficialInstall(
         )
     }
 
+    // 只修依赖时沿用用户当前源码和仓库。数据库在停机后复制，不继承半成品虚拟环境。
+    fun stageCurrentSource() {
+        check(staged.mkdir())
+        for (entry in live.listFiles() ?: error("读取麦麦目录失败")) {
+            if (entry.name !in userData && entry.name != ".venv" && !entry.name.startsWith(".venv.broken.")) {
+                copyEntry(entry, File(staged, entry.name), false)
+            }
+        }
+        check(File(staged, "pyproject.toml").isFile && File(staged, "bot.py").isFile)
+    }
+
+    private val userData = listOf("config", "data", "plugins", "host", "bots", ".env")
+
     // 只复制用户数据，保留 SQLite 的 WAL 与实例注册表，不继承旧源码、Git 元数据或虚拟环境。
     fun copyUserData() {
         check(staged.isDirectory && !Files.isSymbolicLink(staged.toPath()))
-        for (name in listOf("config", "data", "plugins", "host", "bots", ".env")) {
+        for (name in userData) {
             val source = File(live, name)
             if (Files.exists(source.toPath(), NOFOLLOW_LINKS)) copyEntry(source, File(staged, name), name == "plugins")
         }

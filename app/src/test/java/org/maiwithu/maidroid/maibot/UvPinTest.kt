@@ -8,6 +8,46 @@ import org.maiwithu.maidroid.runtime.GitHubMirror
 
 class UvPinTest {
     @Test
+    fun finalCopyFailureOverridesEarlierHttpAndDoesNotCycleSources() {
+        val output = "HTTP status client error (429 Too Many Requests)\n[自动修复] 重试\n" +
+            "error: Failed to download and build jieba\ncause: failed to copy file from /root/.cache/uv/archive: os error 2"
+        val failure = MaiBotDependencyStep.Packages.failure(org.maiwithu.maidroid.runtime.ContainerCommandResult(1, output))
+        assertEquals("UV-SYNC/UV-COPY", failure.code)
+        val shell = if (File.separatorChar == '\\') "C:/Program Files/Git/bin/bash.exe" else "/bin/sh"
+        org.junit.Assume.assumeTrue(File(shell).isFile)
+        val body = MaiBotScripts.syncDependencies().body.replace("/opt/MaiBot", ".").replace("/root/", "./")
+        val fixture = """
+            HOME="$(mktemp -d)" || exit 1
+            cd "${'$'}HOME" || exit 1
+            trap 'rm -rf "${'$'}HOME"' EXIT
+            uv() {
+                if [ "$1" = --version ]; then echo 'uv 0.13.0'; return 0; fi
+                echo "attempt ${'$'}UV_CONCURRENT_DOWNLOADS"
+                if [ "${'$'}mode" = http ]; then
+                    [ "${'$'}UV_CONCURRENT_DOWNLOADS" = 1 ] && return 0
+                    echo 'HTTP status client error (429 Too Many Requests)'
+                else
+                    echo 'Failed to download and build jieba'
+                    echo 'failed to copy file from ./.cache/uv/archive: os error 2'
+                fi
+                return 1
+            }
+            (
+            $body
+            )
+        """.trimIndent()
+        for (mode in listOf("copy", "http")) {
+            val pb = ProcessBuilder(shell, "-s").redirectErrorStream(true)
+            pb.environment()["mode"] = mode
+            val proc = pb.start()
+            proc.outputStream.bufferedWriter().use { it.write(fixture + "\n") }
+            val log = proc.inputStream.bufferedReader().readText()
+            assertEquals(log, if (mode == "copy") 1 else 0, proc.waitFor())
+            assertEquals(log, 2, log.lines().count { it.startsWith("attempt ") })
+        }
+    }
+
+    @Test
     fun installationAndSyncUsePinnedTools() {
         val script = MaiBotScripts.installUv().body
         assertTrue(script.contains("https://astral.sh/uv/0.13.0/install.sh"))

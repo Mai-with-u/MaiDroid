@@ -83,6 +83,8 @@ internal fun maiBotUpdatePrimaryButton(state: MaiBotUpdateState): MaiBotUpdateBu
         )
         MaiBotUpdatePhase.Available -> MaiBotUpdateButton("更新并重启", MaiBotUpdateButtonAction.Apply)
         MaiBotUpdatePhase.Failed -> when {
+            state.failedAction == MaiBotUpdateAction.Repair ->
+                MaiBotUpdateButton("重试修复依赖", MaiBotUpdateButtonAction.Apply)
             state.failedAction == MaiBotUpdateAction.Restore ->
                 MaiBotUpdateButton("重试恢复", MaiBotUpdateButtonAction.Restore)
             state.failedAction == MaiBotUpdateAction.Apply ->
@@ -191,7 +193,7 @@ internal fun MaiBotUpdateDialogHost(onDismiss: () -> Unit, showChannelSelector: 
     MaiBotUpdateDialog(
         state = state,
         onCheck = updater::checkForUpdate,
-        onApply = updater::applyUpdate,
+        onApply = if (state.failedAction == MaiBotUpdateAction.Repair) updater::retryRepair else updater::applyUpdate,
         onSwitchChannel = updater::switchChannel,
         onRestore = updater::restoreOfficial,
         onDismiss = onDismiss,
@@ -214,7 +216,7 @@ internal fun MaiBotUpdateDialog(
     var pendingChannel by rememberSaveable { mutableStateOf<MaiBotChannel?>(null) }
     val primaryButton = maiBotUpdatePrimaryButton(state)
     val showLatest = state.latest != null && state.phase != MaiBotUpdatePhase.Idle
-    // 有新版本或上次更新失败时提醒：用户改过的源码文件更新时会直接还原为上游版本，不做备份。
+    // 有新版本或上次更新失败时提醒：用户改过的源码文件更新时会直接还原为上游版本，原目录保留为备份。
     val showLocalChangeNote = state.localChangeCount > 0 && (
         state.phase == MaiBotUpdatePhase.Available ||
             state.failedAction == MaiBotUpdateAction.Apply

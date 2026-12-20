@@ -46,7 +46,10 @@ internal enum class MaiBotDependencyStep(
     }
 
     /** 失败说明加上错误码：前半段是这一步，后半段从完整输出里认原因。 */
-    fun failure(result: ContainerCommandResult): Failure = failureOf(failureStep, failureMessage(result), result.output)
+    fun failure(result: ContainerCommandResult): Failure = failureOf(
+        failureStep, failureMessage(result),
+        if (this == Packages) result.output.substringAfterLast(AUTO_FIX_LOG_PREFIX) else result.output
+    )
 }
 
 /**

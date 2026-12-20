@@ -258,7 +258,8 @@ internal object MaiBotScripts {
      * 3. 非下载问题时尝试删除损坏的 .venv 重建一次。
      */
     fun syncDependencies(pyPiMirrors: List<PyPiMirror> = PyPiMirrors.ALL): ContainerScript {
-        val ordered = pyPiMirrors.ifEmpty { PyPiMirrors.ALL }
+        val ordered = (pyPiMirrors.ifEmpty { PyPiMirrors.ALL } +
+            PyPiMirrors.ALL.filter { it.indexUrl == "https://pypi.org/simple" }).distinctBy { it.indexUrl.trimEnd('/') }
         val preferred = ordered.first()
         val indexSpecs = ordered.joinToString(" ") { shellQuote("${it.name}|${it.indexUrl}") }
         return ContainerScript(
@@ -308,16 +309,51 @@ internal object MaiBotScripts {
                 done
                 maidroid_fix_venv_perms
 
+                # 每次同步独立记录退出码，避免被杀后沿用上次成功状态。
+                export UV_CONCURRENT_DOWNLOADS=3
+                uv_tmp="$(mktemp -d /tmp/maidroid-uv.XXXXXX)" || exit 1
+                trap 'rm -rf "${'$'}uv_tmp"' EXIT
+                fresh_cache=0
                 # 跑一次 uv sync：输出照常打到终端，同时留一份，失败后据此判断怎么修。
-                maidroid_uv_sync() {
-                    { uv sync; echo "${'$'}?" > /tmp/maidroid-uv.status; } 2>&1 | tee /tmp/maidroid-uv.log
-                    return "${'$'}(cat /tmp/maidroid-uv.status 2>/dev/null || echo 1)"
+                maidroid_uv_attempt() {
+                    rm -f "${'$'}uv_tmp/status" || exit 1
+                    { uv sync; echo "${'$'}?" > "${'$'}uv_tmp/status"; } 2>&1 | tee "${'$'}uv_tmp/log"
+                    return "${'$'}(cat "${'$'}uv_tmp/status" 2>/dev/null || echo 1)"
                 }
                 maidroid_uv_output_has() {
-                    grep -qiE "${'$'}1" /tmp/maidroid-uv.log 2>/dev/null
+                    grep -qiE "${'$'}1" "${'$'}uv_tmp/log" 2>/dev/null
+                }
+                # 只给内置源记健康状态，不写出自定义地址或凭据。
+                maidroid_uv_health() {
+                    case "${'$'}{UV_INDEX:-}" in
+                        ${PyPiMirrors.ALL.joinToString("\n") { "${shellQuote(it.indexUrl)}) source_id=${it.indexUrl.hashCode()} ;;" }}
+                        *) return 0 ;;
+                    esac
+                    health=/root/.maidroid/pypi-health
+                    mkdir -p "${'$'}health" && printf '%s\n' "${'$'}1" > "${'$'}health/${'$'}source_id" || true
+                }
+                maidroid_uv_sync() {
+                    if maidroid_uv_attempt; then
+                        maidroid_uv_health ok
+                        return 0
+                    fi
+                    if maidroid_uv_output_has '429 Too Many Requests|HTTP 429'; then
+                        export UV_CONCURRENT_DOWNLOADS=1
+                        maidroid_uv_health limited
+                    elif maidroid_uv_output_has '$UV_CACHE_PATTERN' && [ "${'$'}fresh_cache" = 0 ] &&
+                        ! maidroid_uv_output_has '$UV_NOT_FIXABLE_PATTERN'; then
+                        fresh_cache=1
+                        printf "$AUTO_FIX_LOG_PREFIX 本地缓存异常，用独立缓存重试一次\n"
+                        export UV_CACHE_DIR=/root/.cache/uv-repair-$UV_VERSION
+                        mkdir -p "${'$'}UV_CACHE_DIR" || exit 1
+                        [ ! -L "${'$'}UV_CACHE_DIR" ] && chmod -R u+rwX "${'$'}UV_CACHE_DIR" || exit 1
+                        maidroid_uv_sync
+                        return ${'$'}?
+                    fi
+                    return 1
                 }
                 maidroid_uv_download_failed() {
-                    maidroid_uv_output_has '$UV_DOWNLOAD_FAILED_PATTERN' && ! maidroid_uv_output_has '$UV_NOT_FIXABLE_PATTERN'
+                    maidroid_uv_output_has '$UV_DOWNLOAD_FAILED_PATTERN' && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN'
                 }
 
                 maidroid_uv_sync && exit 0
@@ -370,7 +406,7 @@ internal object MaiBotScripts {
 
     // uv 输出里出现这些，说明是下载出了问题，换个源有希望（镜像缺包时是 404）。
     private const val UV_DOWNLOAD_FAILED_PATTERN =
-        "Failed to fetch|Failed to download|error sending request|dns error|failed to lookup address|" +
+        "Failed to fetch|Failed to download|429 Too Many Requests|HTTP 429|error sending request|dns error|failed to lookup address|" +
             "timed out|Connection reset|Connection refused|Network is unreachable|Request failed after|" +
             "HTTP status (client|server) error|connection closed|unexpected EOF"
 
@@ -378,8 +414,11 @@ internal object MaiBotScripts {
     private const val UV_NOT_FIXABLE_PATTERN = "No space left on device|NotValidYet|not yet valid"
 
     // 依赖冲突、源码编译失败：问题在依赖本身，重建 .venv 也没用。
+    private const val UV_CACHE_PATTERN =
+        "failed to copy file from /root/.cache/uv|Failed to write to the client cache|Permission denied.*cache/uv"
+
     private const val UV_NOT_REBUILDABLE_PATTERN =
-        "$UV_NOT_FIXABLE_PATTERN|No solution found|unsatisfiable|Failed to build|Build backend failed"
+        "$UV_NOT_FIXABLE_PATTERN|$UV_CACHE_PATTERN|^Killed$|No solution found|unsatisfiable|Failed to build|Build backend failed"
 
     /**
      * 前台运行 MaiBot：优先直接执行 .venv/bin/python 并用 exec 原地替换外层 /bin/sh，
