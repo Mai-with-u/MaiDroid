@@ -52,7 +52,7 @@ internal class SnowLumaAdapterInstaller(
     }
 
     private val migrationStateLock = Any()
-    private val installMutex = Mutex()
+    private val installMutex = files.maiBotFilesMutex
     private var activeMigration: CompletableDeferred<String?>? = null
 
     // 换装时从旧适配器读出的配置，迁移成功后清掉；应用中途被杀就丢了，只是少搬几项旧设置。
@@ -215,8 +215,12 @@ internal class SnowLumaAdapterInstaller(
             if (text != null && SnowLumaAdapterConfig.isGenerated(text)) {
                 delay(CONFIG_SETTLE_DELAY_MS)
                 return runCatching {
-                    rewriteAdapterConfig(config) { current ->
-                        SnowLumaAdapterConfig.migrate(current ?: text, token, pendingLegacyConfig)
+                    installMutex.withLock {
+                        val fresh = files.adapterConfig(files.targetInstance())
+                        check(fresh.isFile && fresh == config) { "麦麦实例已切换，请重新配置" }
+                        rewriteAdapterConfig(fresh) { current ->
+                            SnowLumaAdapterConfig.migrate(current ?: text, token, pendingLegacyConfig)
+                        }
                     }
                     pendingLegacyConfig = null
                 }.exceptionOrNull()?.let {

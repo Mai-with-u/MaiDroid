@@ -160,13 +160,13 @@ internal fun formatRevisionTime(
 /** 切换版本通道前确认框的标题和说明。 */
 internal data class MaiBotChannelSwitchPrompt(val title: String, val message: String)
 
-// 切换的做法两边一样：先确认数据库不会降级 -> 停麦麦 -> 拉取目标分支 -> 源码硬重置过去 -> 重装依赖 -> 重启。
+// 切换的做法两边一样：先确认数据库不会降级 -> 准备独立环境 -> 停麦麦 -> 复制数据并切换 -> 重启。
 // 切到测试版提醒它不稳定、上游会回退提交；切到正式版说明数据库不能降级、切换前会先检查：
 // MaiBot 启动时发现数据库版本比代码支持的新，会直接报错退出（src/common/database/migrations/bootstrap.py），
 // 所以测试版先升级过数据库时，MaiBotUpdateManager 的预检会在停麦麦之前取消切换。
 internal fun maiBotChannelSwitchPrompt(target: MaiBotChannel): MaiBotChannelSwitchPrompt {
-    val procedure = "切换会停止麦麦，拉取上游 ${target.branch} 分支的最新提交，把 MaiBot 源码硬重置过去并重装依赖，" +
-        "完成后自动重启；之后检查更新也跟随 ${target.branch}。配置、数据和插件不受影响，改动过的 MaiBot 源码文件会被还原。"
+    val procedure = "先下载上游 ${target.branch} 分支并安装依赖，再停止麦麦，复制配置、数据和插件，切换后自动重启。" +
+        "后续更新跟随 ${target.branch}。手动改动的源码仅保留在本地备份中，请预留存储空间。"
     return when (target) {
         MaiBotChannel.Testing -> MaiBotChannelSwitchPrompt(
             title = "切换到测试版？",
@@ -190,12 +190,18 @@ internal fun MaiBotUpdateDialogHost(onDismiss: () -> Unit, showChannelSelector: 
     val context = LocalContext.current
     val updater = remember(context) { context.appDependencies.maiBotUpdater }
     val state by updater.state.collectAsState()
+    var backup by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(state.phase, showChannelSelector) {
+        backup = if (showChannelSelector && !state.isBusy) updater.rollbackPoint() else null
+    }
     MaiBotUpdateDialog(
         state = state,
         onCheck = updater::checkForUpdate,
         onApply = if (state.failedAction == MaiBotUpdateAction.Repair) updater::retryRepair else updater::applyUpdate,
         onSwitchChannel = updater::switchChannel,
         onRestore = updater::restoreOfficial,
+        backup = backup,
+        onRollback = updater::rollback,
         onDismiss = onDismiss,
         showChannelSelector = showChannelSelector
     )
@@ -208,10 +214,13 @@ internal fun MaiBotUpdateDialog(
     onApply: () -> Unit,
     onSwitchChannel: (MaiBotChannel) -> Unit,
     onRestore: (MaiBotChannel) -> Unit,
+    backup: String?,
+    onRollback: (String) -> Unit,
     onDismiss: () -> Unit,
     showChannelSelector: Boolean = false
 ) {
     // 用户在选择器上点了另一个通道、还没确认：先弹确认框，确认后才真正切换
+    var rollback by rememberSaveable { mutableStateOf<String?>(null) }
     var restoring by rememberSaveable { mutableStateOf(false) }
     var pendingChannel by rememberSaveable { mutableStateOf<MaiBotChannel?>(null) }
     val primaryButton = maiBotUpdatePrimaryButton(state)
@@ -258,6 +267,11 @@ internal fun MaiBotUpdateDialog(
                             enabled = !state.isBusy,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { restoring = true }
+                        )
+                        if (backup != null) MaiDialogButton(
+                            text = "离线回退到上一份备份", style = MaiDialogButtonStyle.Secondary,
+                            enabled = !state.isBusy, modifier = Modifier.fillMaxWidth(),
+                            onClick = { rollback = backup }
                         )
                     }
                 }
@@ -331,8 +345,27 @@ internal fun MaiBotUpdateDialog(
         }
     }
 
+    rollback?.let { selected ->
+        MaiDialog(
+            title = "回退整个麦麦目录？", subtitle = "配置、插件和记忆都会回到上次切换前",
+            icon = FlatFeatureIcons.MaiBotUpdate, iconBackground = IconWarmCoral,
+            onDismissRequest = { rollback = null },
+            footer = {
+                MaiDialogButtonRow {
+                    MaiDialogButton(text = "取消", style = MaiDialogButtonStyle.Secondary,
+                        modifier = Modifier.weight(1f), onClick = { rollback = null })
+                    MaiDialogButton(text = "回退并重启", style = MaiDialogButtonStyle.Primary,
+                        enabled = selected == backup && !state.isBusy, modifier = Modifier.weight(1f),
+                        onClick = { rollback = null; onRollback(selected) })
+                }
+            }
+        ) {
+            Text("将恢复 /opt/$selected。上次切换后的新消息和修改不会合并。当前目录会另存为备份，可再次切回。")
+        }
+    }
+
     if (restoring) {
-        var channel by rememberSaveable { mutableStateOf(state.channel ?: MaiBotChannel.Stable) }
+        var channel by rememberSaveable { mutableStateOf(state.switchTarget ?: state.channel ?: MaiBotChannel.Stable) }
         MaiDialog(
             title = "恢复官方安装？",
             subtitle = "重新下载源码并建立独立的 Python 环境",
@@ -420,7 +453,7 @@ private fun MaiBotChannelSelector(
     }
 }
 
-// 切换通道前的确认框：说明会停麦麦、硬重置源码、重装依赖，以及该通道的风险；确认后才开始切换。
+// 切换通道前的确认框：说明会准备独立环境、停麦麦、复制数据，以及该通道的风险；确认后才开始切换。
 @Composable
 private fun MaiBotChannelSwitchDialog(
     target: MaiBotChannel,

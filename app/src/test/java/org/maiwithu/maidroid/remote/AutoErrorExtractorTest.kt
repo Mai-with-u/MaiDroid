@@ -11,6 +11,39 @@ import org.maiwithu.maidroid.diagnostics.LogRedactor
 
 class AutoErrorExtractorTest {
 
+    @Test
+    fun sshExitAndCopyFailuresIgnoreRandomPathsAndRedactWebSessions() {
+        fun draft(code: FailureStep, cause: FailureCause?, line: String) =
+            AutoErrorExtractor.buildInstallDraft(code, cause, line, listOf(line), true, testRedactor())
+        for ((step, cause) in listOf(FailureStep.SshStart to null, FailureStep.UvSync to FailureCause.UvCopy)) {
+            val a = draft(step, cause, "sshd 意外退出，退出码 137 failed /tmp/foo session=abc123-session")
+            val b = draft(step, cause, "sshd 意外退出，退出码 137 failed /tmp/bar session_id=other-session")
+            assertEquals(a.fingerprint, b.fingerprint)
+            assertFalse(a.message.contains("abc123-session"))
+            assertFalse(b.message.contains("other-session"))
+        }
+        assertFalse(testRedactor().redact("https://user:private@example.org").contains("private"))
+    }
+
+    @Test
+    fun runtimeFactsOnlyExposeBuiltInLabelsAndValidatedVersions() {
+        val dir = java.nio.file.Files.createTempDirectory("facts").toFile()
+        try {
+            val paths = org.maiwithu.maidroid.runtime.RuntimePaths(dir, dir)
+            val facts = runtimeFacts(paths, listOf(
+                "[uv] sync version=uv 0.13.0", "[uv] source=3",
+                "[自动修复] 独立缓存重试", "[uv] source=https://private.example"
+            ), false)
+            assertEquals("custom", facts["mirror"])
+            assertEquals("0.13.0", facts["uv"])
+            assertEquals("setup", facts["phase"])
+            assertEquals("yes", facts["freshCache"])
+            assertFalse(facts.toString().contains("private"))
+        } finally {
+            dir.delete()
+        }
+    }
+
     private fun testRedactor(): LogRedactor = LogRedactor(
         listOf(
             LogRedactor.Secret("API Key", "sk-test-secret-key-987654"),

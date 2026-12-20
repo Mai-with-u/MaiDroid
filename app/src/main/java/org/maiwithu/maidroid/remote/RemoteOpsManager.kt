@@ -145,7 +145,8 @@ internal class RemoteOpsManager(
         val activeQqClient: String? = null,
         val availableStorageMb: Long? = null,
         val availableMemMb: Long? = null,
-        val lastExitReason: String? = null
+        val lastExitReason: String? = null,
+        val runtime: Map<String, String> = emptyMap()
     )
 
     @Serializable
@@ -328,6 +329,15 @@ internal class RemoteOpsManager(
         }
     }
 
+    // 仅发送枚举。恢复环境的事件指校验并切换完成，WebUI 是否启动另看运行状态。
+    fun reportRecovery(method: String) {
+        if (!settings.telemetryEnabled || method !in setOf("auto", "manual", "restore", "repair", "update", "rollback")) return
+        scope.launch {
+            val payload = buildTelemetryPayload(event = "recovery_$method")
+            if (settings.telemetryEnabled) client.sendTelemetry(BuildConfig.REMOTE_OPS_BASE_URL, telemetryJson.encodeToString(payload))
+        }
+    }
+
     fun reportFailure(errorCode: String) {
         if (!settings.telemetryEnabled || errorCode.isBlank()) return
         val now = SystemClock.elapsedRealtime()
@@ -456,7 +466,10 @@ internal class RemoteOpsManager(
                 activeQqClient = activeQq,
                 availableStorageMb = lightMeta.availableStorageMb,
                 availableMemMb = lightMeta.availableMemMb,
-                lastExitReason = lightMeta.lastExitReason
+                lastExitReason = lightMeta.lastExitReason,
+                runtime = withContext(Dispatchers.IO) {
+                    runtimeFacts(paths, TerminalLog.logs.value, settings.setupComplete)
+                }
             )
         )
         val ok = client.sendErrorReport(

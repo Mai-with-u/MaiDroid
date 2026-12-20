@@ -26,6 +26,49 @@ internal class OfficialInstall(
     private val token = File(work, ".owner")
     private val pending = File(root, MaiBotUpdateScripts.UPDATE_PENDING_FILE.removePrefix("/"))
     val staged = File(work, "MaiBot")
+    private val intent = File(work, ".in-progress")
+
+    // 记录构建意图和通道，准备中被杀后可直接重试，绝不把未完成的副本当成可用安装。
+    fun rememberBuild(operation: String, channel: MaiBotChannel?) {
+        check(!Files.isSymbolicLink(File(work, ".in-progress.maidroid.tmp").toPath()))
+        intent.writeTextAtomically("$operation:${channel?.branch.orEmpty()}")
+        syncDirectory(work)
+    }
+
+    fun interruptedBuild(): Pair<String, MaiBotChannel?>? = runCatching {
+        if (!token.isFile || previous.exists() || !intent.isFile || intent.length() > 32 ||
+            Files.isSymbolicLink(work.toPath()) || Files.isSymbolicLink(intent.toPath())) return null
+        val raw = intent.readText()
+        val method = raw.substringBefore(':')
+        if (method !in listOf("repair", "update", "restore", "switch")) return null
+        method to MaiBotChannel.ofBranch(raw.substringAfter(':'))
+    }.getOrNull()
+
+    fun clearBuild() {
+        if (Files.deleteIfExists(intent.toPath())) syncDirectory(work)
+    }
+
+    fun dataBytes(): Long = userData.sumOf { org.maiwithu.maidroid.runtime.StorageSpace.sizeOf(File(live, it)) }
+
+    private val lastBackup = File(work, ".last-backup")
+
+    // 只列出由本应用归档且包含运行环境的上一份快照，避免猜测用户目录用途。
+    fun rollbackPoint(): String? = runCatching {
+        check(!Files.isSymbolicLink(work.toPath()) && !Files.isSymbolicLink(lastBackup.toPath()))
+        val name = lastBackup.takeIf { it.isFile && it.length() in 1..100 }?.readText() ?: return null
+        check(Regex("MaiBot[.]backup-[a-f0-9-]{36}").matches(name))
+        val dir = File(live.parentFile, name)
+        check(!Files.isSymbolicLink(dir.toPath()) && File(dir, "bot.py").isFile &&
+            File(dir, ".venv/pyvenv.cfg").isFile && File(dir, "pyproject.toml").isFile)
+        name
+    }.getOrNull()
+
+    fun rollback(name: String): File {
+        check(!pending.exists()) { "请先完成上次的旧版更新" }
+        prepare()
+        check(name == rollbackPoint()) { "备份已变化，请重新选择" }
+        return exchange(File(live.parentFile, name))
+    }
 
     // 进程重建后，先于服务、自动更新和备份读取安装目录。这里不联网，也不遍历大目录。
     fun recover(): File? {
@@ -36,12 +79,16 @@ internal class OfficialInstall(
             move(previous, live)
             return null
         }
+        clearBuild()
         // 新目录已经就位，不再用旧仓库的提交号续装。
         if (pending.exists()) {
             Files.delete(pending.toPath())
             syncDirectory(pending.parentFile!!)
         }
         val archive = File(live.parentFile, "MaiBot.backup-${UUID.randomUUID()}")
+        check(!Files.isSymbolicLink(File(work, ".last-backup.maidroid.tmp").toPath()))
+        lastBackup.writeTextAtomically(archive.name)
+        syncDirectory(work)
         move(previous, archive)
         return archive
     }
@@ -59,6 +106,7 @@ internal class OfficialInstall(
         check(token.isFile || work.listFiles()?.all { it == tmp } == true) { "临时目录已被占用" }
         // 先释放断电前只装了一半的副本，再评估空间，防止上次下载占满磁盘后无法重试。
         discardStaged()
+        clearBuild()
         token.writeTextAtomically(UUID.randomUUID().toString())
     }
 
@@ -86,14 +134,18 @@ internal class OfficialInstall(
     }
 
     // 只修依赖时沿用用户当前源码和仓库。数据库在停机后复制，不继承半成品虚拟环境。
-    fun stageCurrentSource() {
+    fun stageCurrentSource(resume: Boolean = false) {
         check(staged.mkdir())
         for (entry in live.listFiles() ?: error("读取麦麦目录失败")) {
             if (entry.name !in userData && entry.name != ".venv" && !entry.name.startsWith(".venv.broken.")) {
                 copyEntry(entry, File(staged, entry.name), false)
             }
         }
-        check(File(staged, "pyproject.toml").isFile && File(staged, "bot.py").isFile)
+        if (resume) {
+            check(Files.isDirectory(File(staged, ".git").toPath(), NOFOLLOW_LINKS)) { "缺少可续装的独立 Git 仓库" }
+        } else {
+            check(File(staged, "pyproject.toml").isFile && File(staged, "bot.py").isFile)
+        }
     }
 
     private val userData = listOf("config", "data", "plugins", "host", "bots", ".env")
@@ -129,9 +181,13 @@ internal class OfficialInstall(
         check(staged.isDirectory && !previous.exists())
         // 原本目录缺失时也要用 previous 标记切换，确保旧的续装记录不会落在新仓库上。
         if (!live.exists()) check(live.mkdir())
+        return exchange(staged)
+    }
+
+    private fun exchange(candidate: File): File {
         try {
             move(live, previous)
-            move(staged, live)
+            move(candidate, live)
         } finally {
             // 第二步出错当场回滚；被强杀时由下次进程初始化执行同一判断。
             if (!live.exists()) recover()

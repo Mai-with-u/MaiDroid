@@ -155,7 +155,9 @@ internal class AppDependencies(context: Context) {
         QqOfficialPlatformManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager)
     }
     val maiBotUpdater: MaiBotUpdateManager by lazy {
-        MaiBotUpdateManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager)
+        MaiBotUpdateManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager) {
+            remoteOps.reportRecovery(it)
+        }
     }
     // “反馈问题”：收集版本、设备、容器和进程状态，打码后生成诊断包；只读文件，不创建平台管理器。
     val diagnostics: DiagnosticsManager by lazy {
@@ -230,7 +232,7 @@ internal class AppDependencies(context: Context) {
             maiBotProcess,
             networkMonitor,
             mirrorManager
-        )
+        ) { remoteOps.reportRecovery(it) }
     }
 
     // ── MaiDroid 应用本体的在线更新与远程公告诊断（与容器无关） ────────────────

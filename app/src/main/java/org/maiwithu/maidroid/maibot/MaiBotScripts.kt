@@ -309,6 +309,7 @@ internal object MaiBotScripts {
                 done
                 maidroid_fix_venv_perms
 
+                printf '[uv] sync version=%s\n' "$(uv --version)"
                 # 每次同步独立记录退出码，避免被杀后沿用上次成功状态。
                 export UV_CONCURRENT_DOWNLOADS=3
                 uv_tmp="$(mktemp -d /tmp/maidroid-uv.XXXXXX)" || exit 1
@@ -316,6 +317,10 @@ internal object MaiBotScripts {
                 fresh_cache=0
                 # 跑一次 uv sync：输出照常打到终端，同时留一份，失败后据此判断怎么修。
                 maidroid_uv_attempt() {
+                    case "${'$'}{UV_INDEX:-}" in
+                        ${PyPiMirrors.ALL.joinToString("\n") { "${shellQuote(it.indexUrl)}) printf '[uv] source=${PyPiMirrors.ALL.indexOf(it)}\\n' ;;" }}
+                        *) printf '[uv] source=custom\n' ;;
+                    esac
                     rm -f "${'$'}uv_tmp/status" || exit 1
                     { uv sync; echo "${'$'}?" > "${'$'}uv_tmp/status"; } 2>&1 | tee "${'$'}uv_tmp/log"
                     return "${'$'}(cat "${'$'}uv_tmp/status" 2>/dev/null || echo 1)"

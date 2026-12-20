@@ -72,7 +72,8 @@ internal class OobeSetupManager(
     private val commandRunner: ContainerCommandRunner,
     private val maiBotProcess: MaiBotProcessSupervisor,
     private val network: NetworkMonitor,
-    private val mirrors: MirrorManager
+    private val mirrors: MirrorManager,
+    private val onRecovery: (String) -> Unit = {}
 ) {
     private companion object {
         const val TAG = "OobeSetupManager"
@@ -103,6 +104,7 @@ internal class OobeSetupManager(
 
     // 这一轮已经因为网络原因自动重试了几次；用户手动重试、某一步成功后清零。
     private var networkAutoRetries = 0
+    private var installRetry: String? = null
 
     // WebUI 是否已经探测成功；只在安装完成时置为 true，用来把 WebUI 卡片显示为完成。
     private var webUiReady = false
@@ -139,6 +141,7 @@ internal class OobeSetupManager(
     private fun startInstallStep(manual: Boolean) {
         if (_state.value.isComplete || settings.setupComplete) return
         if (installJob?.isActive == true) return
+        if (!manual || _state.value.failure != null) installRetry = if (manual) "manual" else "auto"
         cancelAutoRetry(resetCount = manual)
         SetupKeepAlive.hold(appContext)
         installJob = launchStep(onError = { failure -> failInstall(runningInstallTask, failure) }) { runInstall() }
@@ -388,6 +391,8 @@ internal class OobeSetupManager(
         }
 
         settings.setupComplete = true
+        installRetry?.let(onRecovery)
+        installRetry = null
         webUiReady = true
         networkAutoRetries = 0
         _state.value = _state.value.copy(

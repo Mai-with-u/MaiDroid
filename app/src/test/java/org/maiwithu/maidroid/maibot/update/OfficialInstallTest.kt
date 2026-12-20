@@ -62,6 +62,52 @@ class OfficialInstallTest {
     }
 
     @Test
+    fun offlineRollbackPreservesBothSnapshotsAndRejectsStaleSelection() {
+        val install = prepared()
+        live.put("pyproject.toml", "old")
+        live.put(".venv/pyvenv.cfg", "old")
+        install.staged.put("pyproject.toml", "new")
+        install.staged.put(".venv/pyvenv.cfg", "new")
+        val old = install.publish()
+        live.put("data/MaiBot.db", "new memories")
+        assertEquals(old.name, reopen().rollbackPoint())
+        val newer = reopen().rollback(old.name)
+        assertEquals("memory", File(live, "data/MaiBot.db").readText())
+        assertEquals("new memories", File(newer, "data/MaiBot.db").readText())
+        assertTrue(runCatching { reopen().rollback(old.name) }.isFailure)
+        reopen().rollback(newer.name)
+        assertEquals("new memories", File(live, "data/MaiBot.db").readText())
+    }
+
+    @Test
+    fun interruptedUpdateOffersRetryOnlyUntilPublication() {
+        val install = prepared()
+        pending.delete()
+        install.rememberBuild("switch", MaiBotChannel.Testing)
+        assertEquals("switch" to MaiBotChannel.Testing, reopen().interruptedBuild())
+        Files.move(live.toPath(), previous.toPath())
+        reopen().recover()
+        assertEquals("old", File(live, "bot.py").readText())
+        assertEquals("switch" to MaiBotChannel.Testing, reopen().interruptedBuild())
+        install.publish()
+        assertNull(reopen().interruptedBuild())
+    }
+
+    @Test
+    fun legacyCheckoutIsConfinedToAnIndependentRepository() {
+        val install = prepared()
+        live.put(".git/HEAD", "ref: refs/heads/dev")
+        install.prepare()
+        install.stageCurrentSource(resume = true)
+        install.staged.put(".git/HEAD", "ref: refs/heads/main")
+        install.staged.put("bot.py", "incomplete checkout")
+        install.discardStaged()
+        assertEquals("old", File(live, "bot.py").readText())
+        assertEquals("ref: refs/heads/dev", File(live, ".git/HEAD").readText())
+        assertTrue(pending.exists())
+    }
+
+    @Test
     fun restoreWithoutGitKeepsDataAndFullOriginal() {
         val install = prepared()
         live.put("plugins/bundled/main.py", "old")

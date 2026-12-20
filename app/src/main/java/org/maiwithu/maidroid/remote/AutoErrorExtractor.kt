@@ -340,7 +340,16 @@ internal object AutoErrorExtractor {
                 INSTALL_ERROR_KEYWORDS.any { lower.contains(it) }
         } ?: redactedMessage
 
-        val normalizedSig = normalizeSignatureLine(highSignalLine)
+        // 退出码和缓存类型比尾部的随机路径、端口、下载包名更能区分同一问题。
+        val normalizedSig = when {
+            step == FailureStep.SshStart && Regex("""(?:退出码|code:?)\s*137\b""").containsMatchIn(
+                redactedMessage + "\n" + contextText
+            ) -> "sshd-exit-137"
+            step == FailureStep.UvSync && cause in setOf(
+                FailureCause.UvCopy, FailureCause.UvPermission, FailureCause.RateLimited
+            ) -> errorCode
+            else -> normalizeSignatureLine(highSignalLine)
+        }
         val fingerprint = sha256Hex("install|$errorCode|$normalizedSig").take(32)
         val titlePrefix = cause?.title ?: step.label
         val title = if (highSignalLine != redactedMessage && highSignalLine.length > 6) {
