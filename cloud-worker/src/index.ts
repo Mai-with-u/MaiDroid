@@ -27,6 +27,7 @@ import {
   MAX_ERROR_REPORT_BYTES,
   MAX_SAMPLES_PER_ISSUE,
   normalizeIssueStatus,
+  redactRuntimeText,
   resolveNextIssueStatus,
   shouldStoreSample,
   summarizeSampleDistribution,
@@ -709,7 +710,7 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
     }
 
     if (request.method === "GET") {
-      const [issue, samplesRes] = await Promise.all([
+      const [issue, samplesRes, recovery] = await Promise.all([
         env.DB.prepare(
           `SELECT fingerprint, build_type, category, error_code, title, status,
                   first_seen_at, last_seen_at, first_version, last_version,
@@ -738,15 +739,33 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
             context_text: string;
             extra_json: string;
           }>(),
+        // 按同一安装在最近一次报错之后的首个明确事件计数。普通心跳不能证明修复。
+        buildType === "release" ? env.DB.prepare(
+          `WITH outcomes AS (
+             SELECT i.install_id, t.event_type,
+                    ROW_NUMBER() OVER (PARTITION BY i.install_id ORDER BY
+                      CASE WHEN t.event_type = 'oobe_step' THEN 1 ELSE 0 END, t.created_at, t.id) AS rn
+             FROM error_issue_installs i
+             LEFT JOIN telemetry_events t ON t.install_id=i.install_id AND t.created_at>i.last_seen_at
+               AND (t.event_type IN ('recovery_auto','recovery_manual','recovery_restore',
+                    'recovery_repair','recovery_update','recovery_rollback')
+                 OR (t.event_type='oobe_step' AND t.setup_complete=1))
+             WHERE i.fingerprint=? AND i.build_type=? AND i.last_seen_at>=unixepoch()-2592000
+           ) SELECT COALESCE(event_type,'unknown') AS outcome, COUNT(*) AS n
+             FROM outcomes WHERE rn=1 GROUP BY 1`
+        ).bind(fingerprint, buildType).all<{outcome: string; n: number}>() : null,
       ]);
       if (!issue) {
         return jsonResponse({ error: "未找到该错误问题记录" }, 404);
       }
-      const samples = samplesRes.results ?? [];
+      const samples = (samplesRes.results ?? []).map(row => ({
+        ...row, message: redactRuntimeText(row.message), context_text: redactRuntimeText(row.context_text),
+      }));
       return jsonResponse({
         issue,
         samples,
         distribution: summarizeSampleDistribution(samples),
+        recovery: Object.fromEntries((recovery?.results ?? []).map(row => [row.outcome, row.n])),
       });
     }
 

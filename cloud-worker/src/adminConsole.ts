@@ -464,6 +464,11 @@ export const ADMIN_CONSOLE_SCRIPT = `
       if (extra.activeQqClient) parts.push("协议端 <b>" + esc(extra.activeQqClient) + "</b>");
       if (extra.availableStorageMb != null) parts.push("存储 <b>" + esc(extra.availableStorageMb) + "MB</b>");
       if (extra.availableMemMb != null) parts.push("内存 <b>" + esc(extra.availableMemMb) + "MB</b>");
+      const labels = { uv: "uv", python: "Python", installedBot: "已安装麦麦", branch: "分支", mirror: "镜像",
+        phase: "操作", retries: "修复次数", freshCache: "独立缓存" };
+      for (const [key, label] of Object.entries(labels)) {
+        if (extra.runtime && extra.runtime[key]) parts.push(label + " <b>" + esc(extra.runtime[key]) + "</b>");
+      }
       if (extra.lastExitReason) parts.push("退出 <b>" + esc(extra.lastExitReason) + "</b>");
       return '<div class="sample"><div class="kv"><span>样本 <b>#' + (idx + 1) + "</b></span><span>" + fmtTime(s.created_at) + "</span><span>v<b>" + esc(s.app_version) + "</b> (" + esc(s.version_code) + ")</span><span><b>" + esc(s.manufacturer) + " " + esc(s.model) + "</b></span><span>API <b>" + esc(s.sdk_int) + "</b></span>" + parts.map((p) => "<span>" + p + "</span>").join("") + "</div>" +
         '<div style="margin-top:8px;font-weight:500">' + esc(s.message) + "</div>" +
@@ -480,6 +485,12 @@ export const ADMIN_CONSOLE_SCRIPT = `
       '<div class="badge o"><span>厂商</span><span>' + esc(distText(dist.manufacturers)) + "</span></div>" +
       '<div class="badge y"><span>系统</span><span>' + esc(distText(dist.sdks)) + "</span></div>" +
       '<div class="kv" style="margin-top:6px"><span>首次 <b>' + fmtTime(it.first_seen_at) + "</b></span><span>最近 <b>" + fmtTime(it.last_seen_at) + "</b></span><span>累计 <b>" + fmt(it.total_count) + " 次</b></span><span>影响 <b>" + fmt(it.affected_installs) + " 台</b></span><span>指纹 <b>" + esc(it.fingerprint) + "</b></span></div>" +
+      (Object.keys(d.recovery || {}).length && /^(UV-|MB-|UP-|PY-)/.test(it.error_code) ?
+        '<div class="badge"><span>近 30 天报错后的操作（按安装去重）</span><span>' +
+        Object.entries({recovery_auto:"自动重试完成引导",recovery_manual:"手动重试完成引导",oobe_step:"完成引导",
+          recovery_repair:"重建依赖",recovery_restore:"恢复官方",recovery_update:"更新完成",recovery_rollback:"离线回退",
+          unknown:"无后续记录"}).map(([key,label]) => label + " " + fmt(d.recovery[key] || 0)).join(" · ") +
+        "</span></div><small>切换完成不代表 WebUI 已启动。没有后续记录时，恢复情况未知。</small>" : "") +
       samples + "</div>";
   }
 

@@ -346,6 +346,7 @@ function createMockD1() {
         .slice(0, limit);
       return { results };
     }
+    if (q.startsWith("WITH outcomes AS")) return { results: [] };
     if (q === "UPDATE error_issues SET status = ? WHERE fingerprint = ? AND build_type = ?") {
       const [status, fp, bt] = args;
       const row = issues.get(`${bt}:${fp}`);
@@ -1221,4 +1222,36 @@ test("Worker filters charging-drain noise and clears false alarm upon same-sessi
   assert.equal(ov.power.summary.chargingDrainCount, 1);
   assert.equal(ov.power.hotModels[0].label, "Xiaomi Redmi K50");
   assert.equal(ov.power.hotModels[0].chargingDrainCount, 1);
+});
+
+test("恢复统计只计最近故障后的明确结果，过滤环境中的敏感字段", async () => {
+  const db = createSqliteD1();
+  const env = { DB: db, ADMIN_TOKEN: "test-secret", IP_HASH_SALT: "salt-1" };
+  const ctx = { waitUntil() {} };
+  const fingerprint = "123456789abcdef0123456789abcdef0";
+  const now = Math.floor(Date.now() / 1000);
+  for (const installId of ["a", "b", "c"]) {
+    const body = {
+      fingerprint, installId, buildType: "release", category: "install",
+      errorCode: "UV-SYNC/UV-COPY", appVersion: "0.5.1", title: "copy failed",
+      contextText: "session=abcd:private https://private@example.com",
+      extra: { runtime: { uv: "0.13.0", phase: "setup", mirror: "https://private", secret: "private" } },
+    };
+    assert.ok(!validateErrorReportPayload(body).contextText.includes("private"));
+    assert.deepEqual(validateErrorReportPayload(body).extra.runtime, { uv: "0.13.0", phase: "setup" });
+    const res = await worker.fetch(new Request("https://ops.8u.nz/v1/error-report", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }), env, ctx);
+    assert.equal(res.status, 200);
+  }
+  db.raw.prepare("UPDATE error_issue_installs SET last_seen_at=?").run(now - 20);
+  const add = db.raw.prepare("INSERT INTO telemetry_events(created_at,install_id,event_type,app_version,manufacturer,model,sdk_int,setup_complete) VALUES (?,?,?,'0.5.1','m','m',34,1)");
+  add.run(now-30, "a", "recovery_auto");
+  add.run(now-10, "a", "online_heartbeat");
+  add.run(now-10, "b", "recovery_manual");
+  add.run(now-5, "b", "oobe_step");
+  add.run(now-10, "c", "recovery_restore");
+  const detail = await worker.fetch(new Request("https://ops.8u.nz/admin/api/errors/release/" + fingerprint,
+    { headers: { Authorization: "Bearer test-secret" } }), env, ctx);
+  assert.deepEqual((await detail.json()).recovery, { unknown: 1, recovery_manual: 1, recovery_restore: 1 });
 });
