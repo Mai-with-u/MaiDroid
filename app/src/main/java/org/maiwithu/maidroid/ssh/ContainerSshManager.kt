@@ -1,5 +1,6 @@
 package org.maiwithu.maidroid.ssh
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -197,7 +198,7 @@ internal class ContainerSshManager(
     // 在 IO 线程阻塞读取 sshd 输出与退出码，切回主线程时仅在仍持有同一进程引用时更新状态，防止旧轮次退出覆盖新态。
     private suspend fun monitorProcess(currentProcess: Process) {
         try {
-            currentProcess.inputStream.bufferedReader().useLines { lines ->
+            currentProcess.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
                     val line = rawLine.trimEnd('\r')
                     if (line.isNotBlank()) {

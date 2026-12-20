@@ -1,5 +1,6 @@
 package org.maiwithu.maidroid.platform.snowluma
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -296,7 +297,7 @@ internal class SnowLumaProcessSupervisor(
                     }
                 }
             }
-            currentProcess.inputStream.bufferedReader().useLines { lines ->
+            currentProcess.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
                     TerminalLog.append("[SnowLuma] ${rawLine.trimEnd('\r')}")
                 }

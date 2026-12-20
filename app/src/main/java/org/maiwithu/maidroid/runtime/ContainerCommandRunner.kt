@@ -1,5 +1,6 @@
 package org.maiwithu.maidroid.runtime
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,7 +58,7 @@ internal class ContainerCommandRunner(
     }
 
     /**
-     * 执行一次性脚本：逐行回调输出 -> 等待退出 -> 返回完整输出。
+     * 执行一次性脚本：逐行回调输出 -> 等待退出 -> 返回有上限的输出。
      * 进程起不来时不抛异常，而是把原因当作一行输出回调出去并以退出码 -1 返回，
      * 这样调用方只需要处理一种失败形态。
      */
@@ -86,9 +87,11 @@ internal class ContainerCommandRunner(
 
         try {
             val output = StringBuilder()
-            process.inputStream.bufferedReader().useLines { lines ->
+            process.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
                     val line = rawLine.trimEnd('\r')
+                    // 只留诊断所需的尾部，防止安装命令持续输出撑满堆。
+                    if (output.length > 1024 * 1024) output.delete(0, output.length - 512 * 1024)
                     output.appendLine(line)
                     onLine(line)
                 }

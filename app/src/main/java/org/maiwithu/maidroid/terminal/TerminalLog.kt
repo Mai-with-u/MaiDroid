@@ -41,11 +41,17 @@ object TerminalLog {
     fun append(line: String) {
         // 先解析转义序列：MaiBot 提示符重绘留下的 ESC[2D、ESC[J 等在这里执行掉，括号粘贴、显隐光标这类开关直接丢弃。
         // 入库的行只保留 SGR 颜色；订阅方和 logcat 用纯文本，免得关键字被颜色代码打断。解析放在 update 外面，CAS 重试时不重复做。
-        val parsed = AnsiText.parse(line)
-        val stored = parsed.toSgrString()
+        val parsed = AnsiText.parse(line.limitLogLine())
+        val stored = parsed.toSgrString().limitLogLine()
         _logs.update { existing ->
             // 仅截取并复制尾部 MAX_LOG_LINES - 1 条与新行进定长列表，避免每行日志产生两次全量拷贝与扩容。
-            val keepFrom = (existing.size + 1 - MAX_LOG_LINES).coerceAtLeast(0)
+            var keepFrom = existing.size
+            var budget = 1024 * 1024 - stored.length
+            while (keepFrom > 0 && existing.size - keepFrom < MAX_LOG_LINES - 1) {
+                budget -= existing[keepFrom - 1].length
+                if (budget < 0) break
+                keepFrom--
+            }
             val keptCount = existing.size - keepFrom
             ArrayList<String>(keptCount + 1).apply {
                 addAll(existing.subList(keepFrom, existing.size))

@@ -1,5 +1,6 @@
 package org.maiwithu.maidroid.platform.napcat
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -255,7 +256,7 @@ internal class NapCatProcessSupervisor(
                 currentProcess.killProot()
                 return false
             }
-            currentProcess.inputStream.bufferedReader().useLines { lines ->
+            currentProcess.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
                     TerminalLog.append("[NapCat] ${rawLine.trimEnd('\r')}")
                 }

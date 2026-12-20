@@ -79,7 +79,15 @@ object AnsiText {
     }
 
     /** 去掉全部转义序列后的纯文本：筛选、令牌提取、按日志判断状态时都用它，免得关键字被颜色代码打断。 */
-    fun plain(raw: String): String = parse(raw).text
+    fun plain(raw: String): String {
+        if (raw.none(::isControl)) return raw
+        // 必须保留行内回车，进度输出需要覆盖旧文字。
+        return raw.splitToSequence('\n').joinToString("\n") { segment ->
+            val row = TerminalRow(AnsiStyle.Default, styled = false)
+            row.draw(segment)
+            row.chars
+        }
+    }
 }
 
 private const val ESC = '\u001B'
@@ -93,7 +101,7 @@ private const val MAX_COLUMN = 512
 private fun isControl(c: Char): Boolean = (c < ' ' && c != '\n' && c != '\t') || c in '\u007F'..'\u009F'
 
 /** 单行终端：按光标位置覆盖写入，同时记下每个字符写入时的样式。 */
-private class TerminalRow(var style: AnsiStyle) {
+private class TerminalRow(var style: AnsiStyle, private val styled: Boolean = true) {
     val chars = StringBuilder()
     val styles = ArrayList<AnsiStyle>()
     private var cursor = 0
@@ -151,7 +159,7 @@ private class TerminalRow(var style: AnsiStyle) {
 
     private fun execute(command: Char, params: String) {
         when (command) {
-            'm' -> style = style.applySgr(params)
+            'm' -> if (styled) style = style.applySgr(params)
             'D' -> cursor = (cursor - params.moveCount()).coerceAtLeast(0)
             'C' -> cursor = (cursor + params.moveCount()).coerceAtMost(MAX_COLUMN)
             'G' -> cursor = (params.moveCount() - 1).coerceAtMost(MAX_COLUMN)
@@ -164,11 +172,11 @@ private class TerminalRow(var style: AnsiStyle) {
         when (mode) {
             0 -> if (cursor < chars.length) {
                 chars.setLength(cursor)
-                styles.subList(cursor, styles.size).clear()
+                if (styled) styles.subList(cursor, styles.size).clear()
             }
             1 -> for (k in 0 until minOf(cursor + 1, chars.length)) {
                 chars.setCharAt(k, ' ')
-                styles[k] = AnsiStyle.Default
+                if (styled) styles[k] = AnsiStyle.Default
             }
             2, 3 -> {
                 chars.setLength(0)
@@ -181,14 +189,14 @@ private class TerminalRow(var style: AnsiStyle) {
     private fun put(c: Char) {
         while (chars.length < cursor) {
             chars.append(' ')
-            styles.add(AnsiStyle.Default)
+            if (styled) styles.add(AnsiStyle.Default)
         }
         if (cursor < chars.length) {
             chars.setCharAt(cursor, c)
-            styles[cursor] = style
+            if (styled) styles[cursor] = style
         } else {
             chars.append(c)
-            styles.add(style)
+            if (styled) styles.add(style)
         }
         cursor++
     }
@@ -209,7 +217,7 @@ private class TerminalRow(var style: AnsiStyle) {
 private fun String.firstParam(): Int? = substringBefore(';').toIntOrNull()
 
 // 光标移动的步数和列号：缺省或写 0 都按 1 处理，和 xterm 一致。
-private fun String.moveCount(): Int = firstParam()?.coerceAtLeast(1) ?: 1
+private fun String.moveCount(): Int = firstParam()?.coerceIn(1, Int.MAX_VALUE / 2) ?: 1
 
 // 依次套用 SGR 参数。空参数等于 0（复位）；冒号写法的子参数（38:2::r:g:b）不展开，整个参数当未知代码跳过。
 private fun AnsiStyle.applySgr(params: String): AnsiStyle {
