@@ -413,6 +413,10 @@ export const ADMIN_CONSOLE_SCRIPT = `
       $("errChips").innerHTML = chips.map((c) =>
         '<div class="chip" style="border-top-color:' + c[2] + '"><div class="l">' + c[0] + '</div><div class="v">' + fmt(c[1]) + "</div></div>"
       ).join("");
+      const healed = d.healed || {};
+      $("errChips").insertAdjacentHTML("beforeend", '<div class="chip" style="grid-column:1/-1"><div class="l">正式版近 7 天自动恢复上报次数</div>' +
+        Object.entries({ recovery_ssh:"SSH", recovery_apt:"APT", recovery_appcheck:"检查新版", recovery_git:"检查麦麦更新" })
+          .map(([key,label]) => label + " " + fmt(healed[key] || 0)).join(" · ") + "</div>");
       const list = d.issues || [];
       if (!list.length) { $("errList").innerHTML = '<div class="empty">// 当前筛选条件下没有报错，世界和平</div>'; return; }
       $("errList").innerHTML = list.map((it, i) => {
@@ -465,7 +469,11 @@ export const ADMIN_CONSOLE_SCRIPT = `
       if (extra.availableStorageMb != null) parts.push("存储 <b>" + esc(extra.availableStorageMb) + "MB</b>");
       if (extra.availableMemMb != null) parts.push("内存 <b>" + esc(extra.availableMemMb) + "MB</b>");
       const labels = { uv: "uv", python: "Python", installedBot: "已安装麦麦", branch: "分支", mirror: "镜像",
-        phase: "操作", retries: "修复次数", freshCache: "独立缓存" };
+        phase: "操作", retries: "修复次数", freshCache: "独立缓存",
+        seconds: "运行秒数", children: "子进程数", exit: "退出码", abi: "ABI", probe: "最小探测退出码",
+        loader: "加载器可执行", rootfs: "根文件系统标记", bootstrap: "基础组件标记",
+        heapMb: "堆占用 MB", heapLimitMb: "堆上限 MB", logChars: "日志字符", logLines: "日志行数",
+        webUi: "WebUI", trim: "内存回收级别", queueAge: "离线补报延迟秒数" };
       for (const [key, label] of Object.entries(labels)) {
         if (extra.runtime && extra.runtime[key]) parts.push(label + " <b>" + esc(extra.runtime[key]) + "</b>");
       }
@@ -488,7 +496,7 @@ export const ADMIN_CONSOLE_SCRIPT = `
       (Object.keys(d.recovery || {}).length && /^(UV-|MB-|UP-|PY-)/.test(it.error_code) ?
         '<div class="badge"><span>近 30 天报错后的操作（按安装去重）</span><span>' +
         Object.entries({recovery_auto:"自动重试完成引导",recovery_manual:"手动重试完成引导",oobe_step:"完成引导",
-          recovery_repair:"重建依赖",recovery_restore:"恢复官方",recovery_update:"更新完成",recovery_rollback:"离线回退",
+          recovery_repair:"同步依赖",recovery_restore:"恢复官方",recovery_update:"更新完成",recovery_rollback:"旧版回退",
           unknown:"无后续记录"}).map(([key,label]) => label + " " + fmt(d.recovery[key] || 0)).join(" · ") +
         "</span></div><small>切换完成不代表 WebUI 已启动。没有后续记录时，恢复情况未知。</small>" : "") +
       samples + "</div>";

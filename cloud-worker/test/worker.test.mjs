@@ -302,6 +302,7 @@ function createMockD1() {
       rows.sort((a, b) => b.affected_installs - a.affected_installs || b.total_count - a.total_count || b.last_seen_at - a.last_seen_at);
       return { results: rows.slice(0, 50) };
     }
+    if (q.startsWith("SELECT event_type, COUNT(*) AS n FROM telemetry_events")) return { results: [] };
     if (q.startsWith("SELECT build_type, status, COUNT(*) AS cnt FROM error_issues")) {
       const map = new Map();
       for (const r of issues.values()) {
@@ -1254,4 +1255,46 @@ test("恢复统计只计最近故障后的明确结果，过滤环境中的敏�
   const detail = await worker.fetch(new Request("https://ops.8u.nz/admin/api/errors/release/" + fingerprint,
     { headers: { Authorization: "Bearer test-secret" } }), env, ctx);
   assert.deepEqual((await detail.json()).recovery, { unknown: 1, recovery_manual: 1, recovery_restore: 1 });
+});
+
+test("安装样本隔离后台日志，原有问题和恢复次数独立展示", async () => {
+  const db = createSqliteD1();
+  const env = { DB: db, ADMIN_TOKEN: "test-secret", IP_HASH_SALT: "salt-1" };
+  const ctx = { waitUntil() {} };
+  const fingerprint = "abcdef0123456789abcdef0123456789";
+  const body = { fingerprint, installId: "test-device", category: "install", errorCode: "SL-INSTALL",
+    title: "安装失败：[NapCat] other", message: "系统软件包安装失败", appVersion: "0.5.0",
+    contextText: "[NapCat] other\n[custom name] private\nUnknown error executing apt-key\n[ContainerSSH] private" };
+  const payload = validateErrorReportPayload(body);
+  assert.equal(payload.contextText, "Unknown error executing apt-key");
+  assert.equal(payload.title, body.message);
+  const runtime = {source:"task", seconds:"6", children:"7", exit:"137", abi:"arm64-v8a",
+    loader:"true", probe:"182", heapMb:"512", webUi:"paused"};
+  assert.deepEqual(validateErrorReportPayload({...body, extra: {runtime: {...runtime,trim:"private",addr:"secret"}}}).extra.runtime, runtime);
+  const res = await worker.fetch(new Request("https://example.org/v1/error-report", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
+  }), env, ctx);
+  assert.equal(res.status,200);
+  db.raw.prepare("UPDATE error_issues SET title=?").run(body.title);
+  db.raw.prepare("UPDATE error_samples SET context_text=?").run(body.contextText);
+  const now = Math.floor(Date.now()/1000);
+  const add = db.raw.prepare("INSERT INTO telemetry_events(created_at,install_id,event_type,app_version,manufacturer,model,sdk_int,setup_complete) VALUES (?,'a',?,'0.5.1','m','m',34,1)");
+  add.run(now,"recovery_ssh");
+  add.run(now-700000,"recovery_ssh");
+  add.run(now,"recovery_git");
+  for (const buildType of ["debug","release"]) {
+    const response = await worker.fetch(new Request("https://example.org/v1/telemetry", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({buildType,event:"recovery_apt",installId:"example",appVersion:"0.5.1"})
+    }),env,ctx);
+    assert.equal(response.status,200);
+  }
+  const get = async suffix => (await worker.fetch(new Request("https://example.org/admin/api/errors"+suffix,
+    {headers:{Authorization:"Bearer test-secret"}}), env, ctx)).json();
+  const list = await get("");
+  assert.deepEqual(list.healed, {recovery_ssh:1,recovery_git:1,recovery_apt:1});
+  assert.equal(list.issues[0].title,body.message);
+  const detail = await get("/release/"+fingerprint);
+  assert.equal(detail.issue.title,body.message);
+  assert.equal(detail.samples[0].context_text,payload.contextText);
 });

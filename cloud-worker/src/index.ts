@@ -28,6 +28,7 @@ import {
   MAX_SAMPLES_PER_ISSUE,
   normalizeIssueStatus,
   redactRuntimeText,
+  safeContext,
   resolveNextIssueStatus,
   shouldStoreSample,
   summarizeSampleDistribution,
@@ -168,6 +169,10 @@ async function handleTelemetry(request: Request, env: Env, ctx: ExecutionContext
   const sdkInt = typeof body.sdkInt === "number" ? Math.trunc(body.sdkInt) : 0;
   const versionCode = typeof body.versionCode === "number" && Number.isInteger(body.versionCode) ? body.versionCode : 0;
   const buildType = (safeStr(body.buildType, 16) || "release").toLowerCase();
+  // 独立的自愈计数只统计正式版，测试包不向正式看板注入恢复事件。
+  if (buildType !== "release" && /^recovery_(ssh|apt|git|appcheck)$/.test(eventType)) {
+    return jsonResponse({ ok: true });
+  }
   const oobeStep = safeStr(body.oobeStep, 24);
   const setupComplete = body.setupComplete === true;
   const activeQqClient = safeStr(body.activeQqClient, 24);
@@ -641,11 +646,13 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
     }
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const [listRes, summaryRes] = await Promise.all([
+    const [listRes, summaryRes, healed] = await Promise.all([
       env.DB.prepare(
         `SELECT fingerprint, build_type, category, error_code, title, status,
                 first_seen_at, last_seen_at, first_version, last_version,
-                total_count, affected_installs
+                total_count, affected_installs,
+                (SELECT message FROM error_samples s WHERE s.build_type = error_issues.build_type
+                    AND s.fingerprint = error_issues.fingerprint ORDER BY s.created_at DESC, s.id DESC LIMIT 1) AS last_message
          FROM error_issues
          ${whereSql}
          ORDER BY affected_installs DESC, total_count DESC, last_seen_at DESC
@@ -656,6 +663,12 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
       env.DB.prepare(
         `SELECT build_type, status, COUNT(*) AS cnt FROM error_issues GROUP BY build_type, status`
       ).all<{ build_type: string; status: string; cnt: number }>(),
+      env.DB.prepare(
+        `SELECT event_type, COUNT(*) AS n FROM telemetry_events
+          WHERE created_at >= unixepoch()-604800 AND event_type IN
+            ('recovery_ssh','recovery_apt','recovery_appcheck','recovery_git')
+          GROUP BY event_type`
+      ).all<{ event_type: string; n: number }>(),
     ]);
 
     let openCount = 0;
@@ -673,7 +686,11 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
     }
 
     return jsonResponse({
-      issues: listRes.results ?? [],
+      issues: (listRes.results ?? []).map(row => {
+        const { last_message, ...issue } = row;
+        return issueForDisplay(issue, last_message);
+      }),
+      healed: Object.fromEntries((healed.results ?? []).map(row => [row.event_type, row.n])),
       summary: { openCount, resolvedCount, ignoredCount, debugCount },
     });
   }
@@ -718,7 +735,7 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
            FROM error_issues WHERE fingerprint = ? AND build_type = ?`
         )
           .bind(fingerprint, buildType)
-          .first(),
+          .first<Record<string, unknown>>(),
         env.DB.prepare(
           `SELECT id, created_at, app_version, version_code, manufacturer, model,
                   sdk_int, error_code, message, context_text, extra_json
@@ -758,11 +775,14 @@ async function handleAdminApi(request: Request, env: Env, url: URL): Promise<Res
       if (!issue) {
         return jsonResponse({ error: "未找到该错误问题记录" }, 404);
       }
-      const samples = (samplesRes.results ?? []).map(row => ({
-        ...row, message: redactRuntimeText(row.message), context_text: redactRuntimeText(row.context_text),
-      }));
+      const samples = (samplesRes.results ?? []).map(row => {
+        let source;
+        try { source = JSON.parse(row.extra_json)?.runtime?.source; } catch { source = null; }
+        return { ...row, message: redactRuntimeText(row.message),
+          context_text: safeContext(String(issue.category), source, row.context_text) };
+      });
       return jsonResponse({
-        issue,
+        issue: issueForDisplay(issue, samples[0]?.message),
         samples,
         distribution: summarizeSampleDistribution(samples),
         recovery: Object.fromEntries((recovery?.results ?? []).map(row => [row.outcome, row.n])),
@@ -861,4 +881,13 @@ function jsonResponse(data: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders() },
   });
+}
+
+// 旧标题常来自无关进程。只调整展示，不改历史指纹、状态和统计。
+function issueForDisplay(row: Record<string, unknown>, message: unknown) {
+  const title = String(row.title ?? "");
+  const mixed = /[：:]\s*\[(?:NapCat|SnowLuma|ContainerSSH|MaiBot|麦麦|MaiDroid)/i.test(title);
+  const summary = row.category === "install" && mixed
+    ? (typeof message === "string" ? message : String(row.error_code)) : title;
+  return { ...row, title: redactRuntimeText(summary) };
 }
