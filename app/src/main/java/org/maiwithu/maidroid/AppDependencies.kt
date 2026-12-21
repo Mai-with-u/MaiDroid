@@ -115,7 +115,7 @@ internal class AppDependencies(context: Context) {
         MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner, mirrorManager, networkMonitor)
     }
     val containerSsh: ContainerSshManager by lazy {
-        ContainerSshManager(settings, runtimeReadiness, commandRunner, mirrorManager)
+        ContainerSshManager(settings, runtimeReadiness, commandRunner, mirrorManager) { remoteOps.reportRecovery(it) }
     }
     // 本机交互式容器终端会话（懒启动，跨打开/关闭与转屏保活，安全退出时统一关闭）
     val containerShell: ContainerShellManager by lazy {

@@ -62,6 +62,15 @@ class AutoErrorExtractorTest {
                 "[uv] sync version=uv 0.13.0", "[uv] source=3",
                 "[自动修复] 独立缓存重试", "[uv] source=https://private.example"
             ), false)
+            val evidence = runtimeFacts(paths, listOf(
+                "[进程] seconds=4 children=23 exit=137",
+                "[PRoot] abi=arm64-v8a loader=true rootfs=true bootstrap=true probe=182",
+                "[heap] usedMb=503 maxMb=512 logChars=35000 lines=400 webUi=paused trim=10"
+            ), true)
+            assertEquals("task", evidence["source"])
+            assertEquals("137", evidence["exit"])
+            assertEquals("182", evidence["probe"])
+            assertEquals("paused", evidence["webUi"])
             assertEquals("custom", facts["mirror"])
             assertEquals("0.13.0", facts["uv"])
             assertEquals("setup", facts["phase"])

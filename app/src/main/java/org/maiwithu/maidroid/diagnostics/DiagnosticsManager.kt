@@ -457,3 +457,15 @@ internal fun exitReasonLabel(reason: Int): String = when (reason) {
     ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "应用更新重启"
     else -> "未知（$reason）"
 }
+
+// 仅在已允许上报且确认有待发送的系统 ANR 时，在 IO 线程读一次对应时间戳的 trace。
+internal fun anrFrames(context: Context, timeMillis: Long): List<String> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+    return runCatching {
+        context.getSystemService(ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXIT_REASONS)
+            .firstOrNull { it.timestamp == timeMillis && it.reason == ApplicationExitInfo.REASON_ANR &&
+                it.processName == context.packageName }
+            ?.traceInputStream?.use(::mainThreadFrames).orEmpty()
+    }.getOrDefault(emptyList())
+}

@@ -47,6 +47,24 @@ internal class ContainerCommandRunner(
     /** 交互式 PTY 终端启动所需的宿主侧环境变量数组。 */
     fun interactiveShellEnvironment(): Array<String> = proot.interactiveShellEnvironment()
 
+    // 常规 true 探针失败时，用相同加载器执行独立的 /bin/true，排除额外挂载和 shell。
+    suspend fun probeLoader(): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            val process = ProcessBuilder(paths.prootExecutable.absolutePath, "-r", paths.rootfsDir.absolutePath,
+                "-w", "/", "/bin/true").apply {
+                environment().putAll(proot.environment())
+                redirectErrorStream(true)
+            }.start()
+            try {
+                if (process.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) process.exitValue() else -2
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+                process.inputStream.close()
+                process.outputStream.close()
+            }
+        }.getOrDefault(-1)
+    }
+
     /** 立即把容器时区同步成手机当前时区（手机改时区时调用），返回容器现在用的时区名，没同步成返回 null。 */
     fun syncTimeZone(): String? = proot.syncTimeZone()
 

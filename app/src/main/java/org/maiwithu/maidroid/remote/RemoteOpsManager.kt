@@ -26,6 +26,7 @@ import org.maiwithu.maidroid.BuildConfig
 import org.maiwithu.maidroid.MainActivity
 import org.maiwithu.maidroid.R
 import org.maiwithu.maidroid.diagnostics.CrashRecorder
+import org.maiwithu.maidroid.diagnostics.anrFrames
 import org.maiwithu.maidroid.diagnostics.DiagnosticsManager
 import org.maiwithu.maidroid.diagnostics.Failure
 import org.maiwithu.maidroid.diagnostics.FailureCause
@@ -363,8 +364,12 @@ internal class RemoteOpsManager(
                     return@withLock
                 }
                 val redactor = diagnosticsProvider().createRedactor()
-                val draft = AutoErrorExtractor.buildCrashDraft(record.summary, crashText, redactor)
-                if (sendAutoErrorLocked(draft)) {
+                val base = AutoErrorExtractor.buildCrashDraft(record.summary, crashText, redactor)
+                val frames = if (record.fromSystem) anrFrames(appContext, record.timeMillis) else emptyList()
+                val draft = if (frames.isEmpty()) base else base.copy(
+                    contextText = base.contextText + frames.joinToString("\n    at ", prefix = "\n主线程\n    at ")
+                )
+                if (sendAutoErrorLocked(draft, draft.contextText.lines().filter { it.startsWith("[heap] ") })) {
                     settings.lastAutoReportedCrashMillis = record.timeMillis
                 }
             }

@@ -41,10 +41,14 @@ internal class CrashRecorder(
         val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss xxx")
     }
 
+    // 给 OOM 路径预留少量空间，避免处理异常时再次构造完整终端快照。
+    @Volatile private var reserve: ByteArray? = ByteArray(128 * 1024)
+
     /** 接管默认的未捕获异常处理：先记下来，再交给原来的处理器（系统的闪退流程）。 */
     fun install() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            if (error is OutOfMemoryError) reserve = null
             runCatching { record(thread.name, error) }
             previous?.uncaughtException(thread, error)
         }
@@ -56,9 +60,14 @@ internal class CrashRecorder(
         val instant = Instant.ofEpochMilli(now())
         val file = File(dir, "$FILE_PREFIX${fileNameFormat.withZone(zoneId).format(instant)}$FILE_SUFFIX")
         // printStackTrace 按系统换行符写，统一成 \n，和日志文件一致（在电脑上跑单元测试时是 \r\n）
-        val stackTrace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString().replace("\r\n", "\n")
-        val recent = runCatching { recentLines().takeLast(RECENT_LINE_COUNT) }.getOrDefault(emptyList())
-        file.writeText(
+        val oom = error is OutOfMemoryError
+        val stackTrace = if (oom) buildString {
+            appendLine(error.toString().take(512))
+            error.stackTrace.take(40).forEach { appendLine("\tat $it") }
+            appendLine(runCatching { HeapEvidence.summary() }.getOrDefault(""))
+        } else StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString().replace("\r\n", "\n")
+        val recent = if (oom) emptyList() else runCatching { recentLines().takeLast(RECENT_LINE_COUNT) }.getOrDefault(emptyList())
+        file.writeTextAtomically(
             buildString {
                 appendLine(runCatching(header).getOrDefault("MaiDroid"))
                 appendLine("时间：${timeFormat.withZone(zoneId).format(instant)}")

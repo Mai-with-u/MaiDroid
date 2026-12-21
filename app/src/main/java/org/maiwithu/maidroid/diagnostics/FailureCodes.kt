@@ -207,8 +207,8 @@ internal enum class FailureCause(
         "MaiDroid 只能在 64 位 ARM（arm64）手机上运行，请确认装的是 arm64 版安装包。"
     ),
     ProotLoaderFailed(
-        "PROOT-182", "当前系统拦截了容器加载器",
-        "proot 容器加载器被系统或兼容容器拦截（退出码 182），无法启动 Debian 环境。这通常发生在纯血鸿蒙（卓易通）或其他非标准安卓兼容环境中，目前仅支持原生安卓设备。"
+        "PROOT-182", "容器启动探测失败",
+        "PRoot 退出码为 182。请重新配置容器，若持续出现请导出诊断包，核对加载器和系统兼容性。"
     ),
     MaiBotTooOld(
         "MB-OLD", "MaiBot 版本过低，适配器无法加载",

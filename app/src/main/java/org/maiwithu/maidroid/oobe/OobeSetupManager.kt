@@ -270,10 +270,13 @@ internal class OobeSetupManager(
                 val result = runCommand(script)
                 if (!result.success) {
                     if (step == FailureStep.ContainerProot && result.exitCode == 182) {
-                        TerminalLog.append("[PRoot] exit code 182, API ${android.os.Build.VERSION.SDK_INT}, " +
-                            "ABI ${android.os.Build.SUPPORTED_ABIS.firstOrNull()}, loader=${readiness.isProotRuntimeReady()}, " +
-                            "rootfs=${paths.rootfsMarker.isFile}, bootstrap=${paths.bootstrapMarker.isFile}")
-                        failContainer(failureOf(step, "PRoot 加载器退出码: 182，容器未启动，请导出诊断包反馈", "exit code 182"))
+                        val probe = commandRunner.probeLoader()
+                        val facts = "[PRoot] abi=${android.os.Build.SUPPORTED_ABIS.firstOrNull()} " +
+                            "loader=${paths.prootLoader.canExecute()} rootfs=${paths.rootfsMarker.isFile} " +
+                            "bootstrap=${paths.bootstrapMarker.isFile} probe=$probe"
+                        TerminalLog.append(facts)
+                        failContainer(failureOf(step, "PRoot 加载器退出码: 182，容器未启动，请导出诊断包反馈",
+                            "exit code 182\n$facts"))
                     } else failContainer(failureOf(step, result.summary(), result.output))
                     return
                 }

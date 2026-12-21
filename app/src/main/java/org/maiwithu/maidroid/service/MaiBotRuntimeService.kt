@@ -353,6 +353,7 @@ class MaiBotRuntimeService : Service() {
         runtimeRequested = true
         promoteToForeground(buildNotification())
 
+        containerSsh.setBatteryPaused(lowBatteryPaused)
         containerSsh.syncWithSettings()
         if (intent?.action == ACTION_SYNC_CONTAINER_SSH) {
             return START_STICKY
@@ -474,6 +475,7 @@ class MaiBotRuntimeService : Service() {
         val pause = LowBatteryPolicy.shouldPause(lowBatteryPaused, percent, pluggedIn)
         if (pause == lowBatteryPaused) return
         lowBatteryPaused = pause
+        containerSsh.setBatteryPaused(pause)
         if (pause) pauseForLowBattery(percent) else resumeAfterLowBattery(pluggedIn, percent)
     }
 
