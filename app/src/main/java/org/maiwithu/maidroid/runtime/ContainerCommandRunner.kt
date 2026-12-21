@@ -29,6 +29,7 @@ internal data class ContainerCommandResult(
  */
 internal class ContainerCommandRunner(
     private val paths: RuntimePaths,
+    private val onRecovery: (String) -> Unit = {},
     mountExternalStorage: () -> Boolean = { true }
 ) {
     // apt 的列表、锁和 dpkg 状态由所有安装入口共享；一次只执行一份含安装函数的脚本。
@@ -81,6 +82,7 @@ internal class ContainerCommandRunner(
         extraEnvironment: Map<String, String>,
         onLine: (String) -> Unit
     ): ContainerCommandResult = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
         val process = try {
             start(script, extraEnvironment)
         } catch (e: Exception) {
@@ -100,7 +102,18 @@ internal class ContainerCommandRunner(
                     onLine(line)
                 }
             }
-            ContainerCommandResult(exitCode = process.waitFor(), output = output.toString())
+            val exit = process.waitFor()
+            if (exit == 0 && output.contains("[自动修复] 系统安装程序中断")) onRecovery("apt")
+            if (exit != 0 && (exit == 137 || output.contains("Killed") || output.contains("exit status 137"))) {
+                val elapsed = (System.nanoTime() - started) / 1_000_000_000L
+                val children = runCatching { countOwnChildProcesses() }.getOrDefault(-1)
+                val facts = "[进程] seconds=$elapsed children=$children exit=$exit"
+                onLine(facts)
+                // 放在末条用户摘要之前，避免改变安装页的失败提示。
+                output.insert(0, "$facts\n")
+                if (exit == 137) output.appendLine("命令退出码: 137")
+            }
+            ContainerCommandResult(exit, output.toString())
         } catch (e: Exception) {
             val message = e.message.orEmpty().ifBlank { e.javaClass.simpleName }
             onLine(message)

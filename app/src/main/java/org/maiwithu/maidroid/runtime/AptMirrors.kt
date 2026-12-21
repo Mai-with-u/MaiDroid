@@ -9,7 +9,7 @@ internal data class AptMirror(val name: String, val baseUrl: String)
  * 容器里 apt 的软件源列表和换源重试。
  *
  * OOBE“配置容器”先写入第一个（清华）；之后装软件时下载失败（连不上、超时、索引校验不过、镜像正在同步），
- * 就按列表顺序换下一个、清掉旧索引重来，换成功的那个留在 sources.list 里，之后的 apt（例如装 sshd）都用它。
+ * 就按列表顺序换下一个、重新验证索引，换成功的那个留在 sources.list 里，之后的 apt（例如装 sshd）都用它。
  * 空间满、手机时间不对这类换源也没用的失败不换，直接报错，交给错误码那边提示用户。
  *
  * 容器脚本的用法：把 shellFunctions() 拼在脚本最前面，之后调用
@@ -47,7 +47,7 @@ internal object AptMirrors {
         ).joinToString("\n")
     }
 
-    // 这些输出说明是下载出了问题或索引与 sources.list 失配，换一个源并清索引重来有希望；
+    // 这些输出说明是下载出了问题或索引与 sources.list 失配，换一个源并刷新索引重来有希望；
     // 排除掉的几种（空间满、时间不对）换源也一样失败。
     private const val FETCH_FAILED_PATTERN =
         "Failed to fetch|Unable to fetch|Some index files failed|Hash Sum mismatch|File has unexpected size|" +
@@ -91,7 +91,8 @@ internal object AptMirrors {
                     "deb ${'$'}apt_base/debian ${'$'}apt_codename main contrib" \
                     "deb ${'$'}apt_base/debian ${'$'}apt_codename-updates main contrib" \
                     "deb ${'$'}apt_base/debian-security ${'$'}apt_codename-security main contrib" \
-                    > /etc/apt/sources.list
+                    > "/etc/apt/sources.list.${'$'}${'$'}.tmp" || return 1
+                mv -f "/etc/apt/sources.list.${'$'}${'$'}.tmp" /etc/apt/sources.list
             }
 
             # apt 的网络设置：失败重试三次、不用管线（有些镜像不支持）、连接或下载 30 秒没动静就算失败。
@@ -99,13 +100,13 @@ internal object AptMirrors {
             maidroid_apt_write_network_conf() {
                 mkdir -p /etc/apt/apt.conf.d
                 printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Pipeline-Depth "0";' 'Acquire::http::Timeout "30";' \
-                    > /etc/apt/apt.conf.d/99maidroid-network
+                    > "/etc/apt/apt.conf.d/99maidroid-network.${'$'}${'$'}.tmp" || return 1
+                mv -f "/etc/apt/apt.conf.d/99maidroid-network.${'$'}${'$'}.tmp" /etc/apt/apt.conf.d/99maidroid-network
             }
 
-            # 换源后清掉旧源的索引和半下载的文件，免得混着用。
+            # 换源时确保临时目录存在。
             maidroid_apt_reset_lists() {
-                apt-get clean
-                rm -rf /var/lib/apt/lists/*
+                # APT 自行核验新源的签名和索引。不要删除其他进程的锁、已下载的 deb 和断点。
                 mkdir -p /var/lib/apt/lists/partial
             }
 
@@ -116,47 +117,71 @@ internal object AptMirrors {
 
             # 跑一条 apt-get：输出照常打到终端，同时留一份，失败后据此判断要不要换源。
             maidroid_apt_run() {
-                rm -f /tmp/maidroid-apt.status || return 1
-                { "${'$'}@"; echo "${'$'}?" > /tmp/maidroid-apt.status; } 2>&1 | tee /tmp/maidroid-apt.log
-                return "${'$'}(cat /tmp/maidroid-apt.status 2>/dev/null || echo 1)"
+                rm -f "${'$'}apt_work/status" || return 1
+                { "${'$'}@"; echo "${'$'}?" > "${'$'}apt_work/status"; } 2>&1 | tee "${'$'}apt_work/log"
+                return "${'$'}(cat "${'$'}apt_work/status" 2>/dev/null || echo 1)"
             }
 
             # 上一条 apt-get 是不是因为下载失败：是才值得换源。
             maidroid_apt_fetch_failed() {
-                if grep -qiE '$NOT_MIRROR_PATTERN' /tmp/maidroid-apt.log 2>/dev/null; then
+                if grep -qiE '$NOT_MIRROR_PATTERN' "${'$'}apt_work/log" 2>/dev/null; then
                     return 1
                 fi
-                grep -qiE '$FETCH_FAILED_PATTERN' /tmp/maidroid-apt.log 2>/dev/null
+                grep -qiE '$FETCH_FAILED_PATTERN' "${'$'}apt_work/log" 2>/dev/null
             }
 
-            # 更新索引 -> 安装；下载失败就换下一个源、清掉旧索引重来，直到成功或所有源都试过。
+            # 更新索引 -> 安装；下载失败就换下一个源、重新验证索引，直到成功或所有源都试过。
             # 连接或下载 30 秒没动静就算失败（apt 默认等 120 秒、还要重试三次）：下载到一半断网时，
             # 四个源挨个等满要半个多小时，界面一直停在“正在安装”；改成 30 秒，断网几分钟内就报出来、可以自动重试。
             maidroid_apt_install() {
+                # 常驻 QQ 自检和用户安装有可能跨进程执行。每次调用隔离状态文件，dpkg 自己负责数据库锁。
+                maidroid_apt_failed_step=configure
+                apt_work="${'$'}(mktemp -d /tmp/maidroid-apt.XXXXXXXX)" || return 1
+                apt_rc=0
+                maidroid_apt_attempt "${'$'}@" || apt_rc=${'$'}?
+                rm -f "${'$'}apt_work/status" "${'$'}apt_work/log" "${'$'}apt_work/sources.list"
+                rmdir "${'$'}apt_work" 2>/dev/null || true
+                return "${'$'}apt_rc"
+            }
+
+            maidroid_apt_attempt() {
+                # 先让 dpkg 收尾。缺少依赖时允许后续 apt -f 补齐，但不允许为了修复删除现有包。
+                dpkg --configure -a || printf "[apt] 配置未完成，将尝试补齐依赖\n"
+                apt_retried=0
                 apt_current="${'$'}(maidroid_apt_current_base)"
                 apt_tried=" ${'$'}apt_current "
                 while :; do
                     # 每次尝试前快照 sources.list 到 /tmp，隔绝后台测速在中途改写 /etc/apt/sources.list 造成的索引错配。
                     if [ ! -s /etc/apt/sources.list ]; then
-                        maidroid_apt_write_sources "${'$'}{apt_current:-${effective.first().baseUrl}}"
+                        maidroid_apt_write_sources "${'$'}{apt_current:-${effective.first().baseUrl}}" || return 1
                     fi
-                    cp /etc/apt/sources.list /tmp/maidroid-apt-sources.list || return 1
-                    if ! maidroid_apt_run apt-get -o Dir::Etc::sourcelist=/tmp/maidroid-apt-sources.list -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 --error-on=any update; then
+                    cp /etc/apt/sources.list "${'$'}apt_work/sources.list" || return 1
+                    if ! maidroid_apt_run apt-get -o Dir::Etc::sourcelist="${'$'}apt_work/sources.list" -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 --error-on=any update; then
                         maidroid_apt_failed_step=update
-                    elif ! maidroid_apt_run apt-get -o Dir::Etc::sourcelist=/tmp/maidroid-apt-sources.list -o Acquire::http::Timeout=30 install -y -f --no-install-recommends "${'$'}@"; then
+                    elif ! maidroid_apt_run apt-get -o Dir::Etc::sourcelist="${'$'}apt_work/sources.list" -o Acquire::http::Timeout=30 install -y -f --no-install-recommends --no-remove "${'$'}@"; then
                         maidroid_apt_failed_step=install
                     elif ! dpkg --configure -a; then
                         maidroid_apt_failed_step=configure
                         return 1
                     else
-                        rm -f /tmp/maidroid-apt-sources.list
+                        rm -f "${'$'}apt_work/sources.list"
                         if [ -n "${'$'}apt_current" ] && [ "${'$'}(maidroid_apt_current_base)" != "${'$'}apt_current" ]; then
                             maidroid_apt_write_sources "${'$'}apt_current"
                         fi
                         return 0
                     fi
+                    # 只对明确被杀、验证程序无法运行做一次重试，绝不放宽签名校验。
+                    if grep -qiE 'Unknown error executing apt-key|^Killed${'$'}|exit status 137' "${'$'}apt_work/log" ||
+                       grep -qx 137 "${'$'}apt_work/status"; then
+                        if [ "${'$'}apt_retried" = 1 ]; then return 1; fi
+                        apt_retried=1
+                        printf "$AUTO_FIX_LOG_PREFIX 系统安装程序中断，重新检查软件包状态\n"
+                        sleep 2
+                        dpkg --configure -a || printf "[apt] 仍有未配置的软件包，将继续检查依赖\n"
+                        continue
+                    fi
                     if ! maidroid_apt_fetch_failed; then
-                        rm -f /tmp/maidroid-apt-sources.list
+                        rm -f "${'$'}apt_work/sources.list"
                         return 1
                     fi
                     apt_next=""
@@ -168,12 +193,12 @@ internal object AptMirrors {
                     done
                     if [ -z "${'$'}apt_next" ]; then
                         maidroid_apt_failed_step=mirrors
-                        rm -f /tmp/maidroid-apt-sources.list
+                        rm -f "${'$'}apt_work/sources.list"
                         return 1
                     fi
                     printf "$AUTO_FIX_LOG_PREFIX %s下载失败，换成%s重试\n" \
                         "${'$'}(maidroid_apt_mirror_name "${'$'}apt_current")" "${'$'}(maidroid_apt_mirror_name "${'$'}apt_next")"
-                    maidroid_apt_write_sources "${'$'}apt_next"
+                    maidroid_apt_write_sources "${'$'}apt_next" || return 1
                     maidroid_apt_reset_lists
                     apt_current="${'$'}apt_next"
                     apt_tried="${'$'}apt_tried${'$'}apt_next "

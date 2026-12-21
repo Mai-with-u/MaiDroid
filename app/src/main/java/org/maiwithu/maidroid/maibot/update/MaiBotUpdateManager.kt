@@ -208,13 +208,21 @@ internal class MaiBotUpdateManager(
             TerminalLog.append("")
             TerminalLog.append("$LOG_PREFIX 检查上游版本")
             val gitHubMirrors = mirrors.resolveGitHubMirrors(allowSpeedTest = true)
-            val result = runCommand(MaiBotUpdateScripts.fetchLatest(gitHubMirrors = gitHubMirrors))
+            val script = MaiBotUpdateScripts.fetchLatest(gitHubMirrors = gitHubMirrors)
+            var result = runCommand(script)
+            // 仅重跑获取提交的只读检查，不重复执行检出或依赖变更。
+            val killed = !result.success && (result.exitCode == 137 || result.output.lineSequence().any { it.trim() == "Killed" })
+            if (killed && network.connected.value) {
+                kotlinx.coroutines.delay(3_000)
+                if (network.connected.value) result = runCommand(script)
+            }
             val report = parseMaiBotUpdateReport(result.output)
             applyReport(report)
             if (!result.success || report.installed == null || report.latest == null) {
                 failCheck(failureOf(FailureStep.UpdateFetch, "获取上游版本失败：${result.summary()}", result.output))
                 return@launch
             }
+            if (killed) onRecovery("git")
             // 上游有新提交、但它支持的数据库版本比麦麦现在的库旧（dev 回退提交时会这样）：不提供更新，说明原因
             if (report.hasUpdate) {
                 maiBotDatabaseDowngradeMessage(report, target = null)?.let { message ->

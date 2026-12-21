@@ -11,7 +11,7 @@ import java.io.File
  */
 internal object DpkgState {
     // dpkg --audit 会报的几种没装完的状态：解包了没配置、配置到一半、解包到一半。
-    private val UNFINISHED_STATES = setOf("unpacked", "half-configured", "half-installed")
+    private val UNFINISHED_STATES = setOf("unpacked", "half-configured", "half-installed", "triggers-pending", "triggers-awaited")
 
     /**
      * 上次 dpkg 是不是没做完：updates 目录里还有没并进 status 的记录（dpkg 每做一步先记在这里），

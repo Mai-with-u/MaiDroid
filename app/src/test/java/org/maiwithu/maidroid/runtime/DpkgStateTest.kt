@@ -39,7 +39,7 @@ class DpkgStateTest {
 
     @Test
     fun `packages left unpacked or half configured`() {
-        listOf("unpacked", "half-configured", "half-installed").forEach { state ->
+        listOf("unpacked", "half-configured", "half-installed", "triggers-pending", "triggers-awaited").forEach { state ->
             temp.root.listFiles()?.forEach { it.deleteRecursively() }
             val rootfs = rootfs("Package: ca-certificates\nStatus: install ok $state\n")
 

@@ -235,12 +235,9 @@ internal object NapCatScripts {
 
         maidroid_progress 0.10 "Prepare system packages"
         export DEBIAN_FRONTEND=noninteractive
-        if ! dpkg --configure -a; then
-            printf "[NapCat] dpkg --configure -a failed, apt-get -f install will try to repair\n"
-        fi
         maidroid_apt_write_network_conf
         if ! maidroid_apt_install zip unzip jq curl xvfb procps ca-certificates; then
-            printf "装不上 NapCat 需要的系统软件包（%s），请检查网络后重试\n" "${'$'}{maidroid_apt_failed_step:-unknown}"
+            printf "装不上 NapCat 需要的系统软件包（%s），请查看具体错误后重试\n" "${'$'}{maidroid_apt_failed_step:-unknown}"
             exit 1
         fi
 

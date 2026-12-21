@@ -291,12 +291,9 @@ internal object SnowLumaScripts {
         # xdotool 往 QQ 窗口里点击，jq 用来从自定义仓库接口挑选 arm64 资产，中文字体让 QQ 窗口文字不显示成方块。
         maidroid_progress 0.10 "Install system packages"
         export DEBIAN_FRONTEND=noninteractive
-        if ! dpkg --configure -a; then
-            printf "[SnowLuma] dpkg --configure -a failed, apt-get -f install will try to repair\n"
-        fi
         maidroid_apt_write_network_conf
         if ! maidroid_apt_install xvfb xdotool procps curl ca-certificates tar jq fonts-wqy-zenhei; then
-            printf "装不上 SnowLuma 需要的系统软件包（%s），请检查网络后重试\n" "${'$'}{maidroid_apt_failed_step:-unknown}"
+            printf "装不上 SnowLuma 需要的系统软件包（%s），请查看具体错误后重试\n" "${'$'}{maidroid_apt_failed_step:-unknown}"
             exit 1
         fi
 

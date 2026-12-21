@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import org.maiwithu.maidroid.runtime.NetworkMonitor
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maiwithu.maidroid.BuildConfig
@@ -100,7 +102,9 @@ internal class AppUpdateManager(
     private val appContext: Context,
     private val currentVersionName: String,
     private val apiUrl: String,
-    private val mirrors: MirrorManager
+    private val mirrors: MirrorManager,
+    private val network: NetworkMonitor,
+    private val onRecovery: (String) -> Unit
 ) {
     companion object {
         // 写进终端输出（TerminalLog）的行首前缀，不是 logcat 标签。
@@ -196,15 +200,17 @@ internal class AppUpdateManager(
             TerminalLog.append("")
             TerminalLog.append("$LOG_PREFIX 检查新版本，同时尝试 $sourceCount 条线路，当前 v$currentVersionName")
 
-            val win = client.fetchLatestRelease(apiUrl)
+            lateinit var problem: Failure
+            val win = client.fetchLatestRelease(apiUrl) { problem = it }
             if (win == null) {
-                failCheck(Failure(FailureStep.AppUpdateCheck, "连不上 GitHub 和所有镜像，请检查网络后重试"))
+                failCheck(problem)
                 return@launch
             }
             val release = win.value
             TerminalLog.append("$LOG_PREFIX 经 ${win.mirror.name} 获取到最新版本 ${release.tag}")
 
             if (currentVersion != null && release.version <= currentVersion) {
+                if (retry) onRecovery("appcheck")
                 TerminalLog.append("$LOG_PREFIX 已是最新版本")
                 _state.update {
                     it.copy(phase = AppUpdatePhase.UpToDate, release = release, checkSource = win.mirror.name)
@@ -217,6 +223,7 @@ internal class AppUpdateManager(
                 return@launch
             }
 
+            if (retry) onRecovery("appcheck")
             val ownSigners = withContext(Dispatchers.IO) {
                 installedPackageIdentity(appContext)?.signerSha256.orEmpty()
             }
@@ -258,11 +265,13 @@ internal class AppUpdateManager(
             val waitMs = if (retries++ == 0) 30_000L else 120_000L
             retryCheck = scope.launch {
                 kotlinx.coroutines.delay(waitMs)
+                network.connected.first { it }
                 if (checkingOnLaunch && job?.isActive != true) startCheck(onLaunch = true, retry = true)
             }
+        } else {
+            TerminalLog.appendFailure(failure)
         }
         TerminalLog.append("$LOG_PREFIX 启动时检查更新没有成功：${failure.message}")
-        TerminalLog.appendFailure(failure)
         _state.update { it.copy(phase = AppUpdatePhase.Idle, progress = null) }
     }
 

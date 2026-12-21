@@ -7,6 +7,55 @@ import org.junit.Test
 import org.maiwithu.maidroid.ssh.ContainerSshScripts
 
 class AptMirrorsTest {
+    @Test fun interruptedInstallResumesWithoutChangingTrustOrRemovingPackages() {
+        val shell = if (java.io.File.separatorChar == '\\') "C:/Program Files/Git/bin/bash.exe" else "/bin/sh"
+        org.junit.Assume.assumeTrue(java.io.File(shell).isFile)
+        val functions = AptMirrors.shellFunctions(AptMirrors.ALL.take(1))
+            .replace("/etc/apt/", "./").replace("/tmp/", "./").replace("/var/lib/apt/", "./")
+        val ssh = ContainerSshScripts.configure(8022, "example").body
+        assertFalse("mv /var/lib/dpkg/status-new" in ssh)
+        assertFalse("sed -i" in ssh.substringBefore("if ! grep -q '^sshd:'"))
+        assertTrue("dpkg-query" in ssh)
+        assertFalse("allow-unauthenticated" in functions)
+        val fixture = """
+            work="${'$'}(mktemp -d)" || exit 1
+            cd "${'$'}work" || exit 1
+            trap 'rm -rf "${'$'}work"' EXIT
+            $functions
+            sleep() { :; }
+            dpkg() { echo configure >> actions; }
+            apt-get() {
+                case "${'$'}*" in
+                    *update)
+                        if [ "${'$'}mode" = badsig ]; then echo 'E: invalid signature'; return 1; fi
+                        if [ "${'$'}mode" = offline ]; then echo 'Failed to fetch'; return 1; fi
+                        if [ "${'$'}mode" = verifier ]; then echo 'Unknown error executing apt-key'; return 1; fi
+                        return 0;;
+                    *--no-remove*)
+                        if [ ! -e partial ]; then touch partial; echo Killed; return 137; fi
+                        echo installed >> actions;;
+                    *) return 1;;
+                esac
+            }
+            maidroid_apt_write_sources 'http://mirrors.tuna.tsinghua.edu.cn'
+            maidroid_apt_install git
+            rc=${'$'}?
+            cat actions
+            exit ${'$'}rc
+        """.trimIndent()
+        for (mode in listOf("kill", "verifier", "badsig", "offline")) {
+            val pb = ProcessBuilder(shell, "-s").redirectErrorStream(true)
+            pb.environment()["mode"] = mode
+            val proc = pb.start()
+            proc.outputStream.bufferedWriter().use { it.write(fixture + "\n") }
+            val log = proc.inputStream.bufferedReader().readText()
+            assertEquals(log, if (mode == "kill") 0 else 1, proc.waitFor())
+            assertEquals(log, if (mode == "kill") 3 else if (mode == "verifier") 2 else 1,
+                log.lines().count { it == "configure" })
+            assertEquals(mode == "kill", "installed" in log)
+        }
+    }
+
     @Test
     fun `oobe writes the default mirror and install falls back through every mirror`() {
         assertEquals("http://mirrors.tuna.tsinghua.edu.cn", AptMirrors.DEFAULT.baseUrl)
@@ -32,15 +81,15 @@ class AptMirrorsTest {
 
         assertTrue(
             functions.contains(
-                "apt-get -o Dir::Etc::sourcelist=/tmp/maidroid-apt-sources.list -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 --error-on=any update"
+                "apt-get -o Dir::Etc::sourcelist=\"${'$'}apt_work/sources.list\" -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 --error-on=any update"
             )
         )
         assertTrue(
             functions.contains(
-                "apt-get -o Dir::Etc::sourcelist=/tmp/maidroid-apt-sources.list -o Acquire::http::Timeout=30 install -y -f --no-install-recommends"
+                "apt-get -o Dir::Etc::sourcelist=\"${'$'}apt_work/sources.list\" -o Acquire::http::Timeout=30 install -y -f --no-install-recommends"
             )
         )
-        assertTrue(functions.contains("cp /etc/apt/sources.list /tmp/maidroid-apt-sources.list"))
+        assertTrue(functions.contains("cp /etc/apt/sources.list \"${'$'}apt_work/sources.list\""))
         // NapCat 安装器自己调的 apt-get 读这份配置
         assertTrue(functions.contains("'Acquire::http::Timeout \"30\";'"))
         assertTrue(ContainerSetupScripts.configureAptMirror().body.contains("maidroid_apt_write_network_conf\n"))

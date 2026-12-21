@@ -322,7 +322,7 @@ internal class RemoteOpsManager(
 
     // 仅发送枚举。恢复环境的事件指校验并切换完成，WebUI 是否启动另看运行状态。
     fun reportRecovery(method: String) {
-        if (!settings.telemetryEnabled || method !in setOf("auto", "manual", "restore", "repair", "update", "rollback")) return
+        if (!settings.telemetryEnabled || method !in setOf("auto", "manual", "restore", "repair", "update", "rollback", "ssh", "apt", "appcheck", "git")) return
         scope.launch {
             val payload = buildTelemetryPayload(event = "recovery_$method")
             if (settings.telemetryEnabled) client.sendTelemetry(BuildConfig.REMOTE_OPS_BASE_URL, telemetryJson.encodeToString(payload))

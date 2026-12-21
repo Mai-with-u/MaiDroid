@@ -100,7 +100,7 @@ internal class AppDependencies(context: Context) {
         }.onFailure { TerminalLog.append("[QQ] 恢复适配器失败：${it.message}") }
     }
     val runtimeReadiness = RuntimeReadiness(runtimePaths)
-    val commandRunner = ContainerCommandRunner(runtimePaths) {
+    val commandRunner = ContainerCommandRunner(runtimePaths, { remoteOps.reportRecovery(it) }) {
         hasExternalStoragePermission(appContext)
     }
     val mirrorManager: MirrorManager by lazy { MirrorManager(settings, runtimePaths.rootfsDir) }
@@ -240,7 +240,7 @@ internal class AppDependencies(context: Context) {
         PowerTelemetryTracker(appContext, settings)
     }
     val appUpdater: AppUpdateManager by lazy {
-        AppUpdateManager(appContext, BuildConfig.VERSION_NAME, BuildConfig.APP_UPDATE_API_URL, mirrorManager)
+        AppUpdateManager(appContext, BuildConfig.VERSION_NAME, BuildConfig.APP_UPDATE_API_URL, mirrorManager, networkMonitor) { remoteOps.reportRecovery(it) }
     }
     val remoteOps: RemoteOpsManager by lazy {
         RemoteOpsManager(

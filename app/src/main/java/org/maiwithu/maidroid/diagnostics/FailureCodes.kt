@@ -171,6 +171,7 @@ internal enum class FailureCause(
         "连接被拒绝、重置或中途断开，多半是网络不稳定。换个网络或过一会儿重试。",
         isNetwork = true
     ),
+    ReleaseInvalid("APP-RELEASE", "发布信息无效", "请更换镜像或稍后再试，若持续出现请反馈。"),
     RateLimited("NET-429", "下载源限流", "已降低并发，请稍后重试或切换镜像。", isNetwork = true),
     UvCopy("UV-COPY", "依赖缓存复制失败", "已尝试独立缓存，请检查存储空间并重试。"),
     UvPermission("UV-PERM", "依赖缓存无法写入", "请检查容器目录权限，再重试安装。"),

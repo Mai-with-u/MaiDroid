@@ -14,6 +14,12 @@ internal fun runtimeFacts(paths: RuntimePaths, lines: List<String>, complete: Bo
             seq.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)?.trim()
         }
     }.getOrNull()
+    val process = Regex("""\[进程] seconds=(\d{1,9}) children=(\d{1,5}) exit=(-?\d{1,4})""")
+    lines.firstNotNullOfOrNull(process::matchEntire)?.destructured?.let { (seconds, children, exit) ->
+        put("seconds", seconds)
+        put("children", children)
+        put("exit", exit)
+    }
     val sync = lines.indexOfLast { it.startsWith("[uv] sync version=") }
     if (sync >= 0) {
         version.find(lines[sync])?.let { put("uv", it.value) }

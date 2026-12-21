@@ -17,7 +17,7 @@ internal fun commandEvidence(output: String): List<String> {
             found = false
             after = 0
         }
-        if ((line.startsWith("[uv] ") || line.startsWith(AUTO_FIX_LOG_PREFIX)) && markers.size < 24) markers.add(line)
+        if ((line.startsWith("[进程] ") || line.startsWith("[uv] ") || line.startsWith(AUTO_FIX_LOG_PREFIX)) && markers.size < 24) markers.add(line)
         if (!found && packageError.containsMatchIn(line)) {
             first.addAll(tail.takeLast(3))
             found = true
