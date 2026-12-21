@@ -17,7 +17,7 @@ import org.maiwithu.maidroid.diagnostics.logLatestProcessExitSummary
 import org.maiwithu.maidroid.maibot.MaiBotConsoleLogRotator
 import org.maiwithu.maidroid.maibot.MaiBotProcessSupervisor
 import org.maiwithu.maidroid.maibot.update.MaiBotUpdateManager
-import org.maiwithu.maidroid.maibot.update.OfficialInstall
+import org.maiwithu.maidroid.maibot.update.recoverLegacySwap
 import org.maiwithu.maidroid.oobe.OobeSetupManager
 import org.maiwithu.maidroid.permission.hasExternalStoragePermission
 import org.maiwithu.maidroid.pet.DesktopPetManager
@@ -86,7 +86,7 @@ internal class AppDependencies(context: Context) {
         // 开机广播也能先于界面启动麦麦，必须在任何入口使用安装目录前收尾。
         runCatching { org.maiwithu.maidroid.platform.snowluma.SnowLumaFiles(runtimePaths).recoverSwap() }
             .onFailure { TerminalLog.append("[SnowLuma] 恢复安装目录失败：${it.message}") }
-        runCatching { OfficialInstall(runtimePaths.rootfsDir).recover() }
+        runCatching { recoverLegacySwap(runtimePaths.rootfsDir) }
             .onFailure { TerminalLog.append("[官方恢复] 目录切换未完成，原文件已保留：${it.message}") }
         runCatching {
             val root = runtimePaths.maiBotDir

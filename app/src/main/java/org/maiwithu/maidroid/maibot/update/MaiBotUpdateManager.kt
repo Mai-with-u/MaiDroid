@@ -415,7 +415,7 @@ internal class MaiBotUpdateManager(
      * 拉取上游 -> 有新版本或源码被改过就还原改动、切到上游、重装依赖 -> 放开并拉起麦麦。
      * 已是最新就直接拉起；拉取失败不打扰，照常拉起现在的版本，之后的启动检查和设置页里都还能更新；
      * 更新失败时弹出 MaiBot 更新弹窗说明原因，可以重试。
-     * 上次更新做到一半被打断了（hasInterruptedUpdate）时不联网检查，而是照着记录把那次更新做完（resumeWhileStopped）。
+     * 上次更新做到一半被打断了（hasInterruptedUpdate）时不联网检查，而是照着记录把那次更新做完（resumePending）。
      */
     suspend fun updateAfterAppUpgrade() {
         if (job?.isActive == true) return

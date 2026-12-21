@@ -81,35 +81,8 @@ internal object MaiBotUpdateScripts {
         }
         """.trimIndent()
 
-    /**
-     * 动源码之前记下要切到的分支和提交（一行“分支 提交”）。在线更新、切换通道、自动升级成功后由宿主侧删掉；
-     * 做到一半应用闪退、被系统结束或断电时它还在，下次打开时 UpdateJournal 照着它把源码切完、依赖装完。
-     */
+    // 由 UpdateJournal 原子记录当前步骤、目标提交与可恢复的原提交。
     const val UPDATE_PENDING_FILE = "/root/.maidroid/maibot-update-pending"
-
-    // 仅在隔离的 /opt 中调用，不读取原仓库的远端、分支或配置。
-    fun cloneOfficial(channel: MaiBotChannel, mirrors: List<GitHubMirror>) = ContainerScript(
-        GitHubMirrors.shellFunctions(mirrors) + "\n" + """
-            set -e
-            maidroid_github_clone ${shellQuote(MaiBotScripts.REPOSITORY_URL)} /opt/MaiBot \
-                -c core.createObject=rename --branch ${channel.branch} --single-branch --depth=1
-            git -C /opt/MaiBot cat-file -e 'HEAD^{commit}'
-        """.trimIndent()
-    )
-
-    // 只读取已复制的数据库。无法判断版本时不替换当前安装。
-    fun verifyOfficial() = script(
-        repositoryPrelude(),
-        """
-        remote_ref=HEAD
-        git diff --quiet HEAD -- bot.py pyproject.toml src plugins
-        /root/.local/bin/uv pip check --offline --python .venv/bin/python
-        .venv/bin/python -I -c 'import sys, sqlite3, pathlib; assert sys.version_info[:2] == (3, 13); compile(pathlib.Path("bot.py").read_bytes(), "bot.py", "exec")'
-        """.trimIndent(),
-        schemaVersionScript(strict = true),
-        refuseDatabaseDowngradeScript(),
-        reportScript(includeLatest = false)
-    )
 
     /** 只读当前安装的版本，不联网，MaiBot 运行中也能执行。 */
     fun installedRevision(): ContainerScript = script(
@@ -220,24 +193,6 @@ internal object MaiBotUpdateScripts {
         )
     }
 
-    fun resumeInterrupted(): ContainerScript = script(
-        repositoryPrelude(),
-        staleGitLockScript(),
-        """
-        pending_branch=""
-        pending_commit=""
-        read -r pending_branch pending_commit < ${shellQuote(UPDATE_PENDING_FILE)} || true
-        if [ -z "${'$'}pending_branch" ] || [ -z "${'$'}pending_commit" ] || ! git cat-file -e "${'$'}pending_commit^{commit}" 2>/dev/null; then
-            printf "上次被打断的更新记录不完整，请在设置页“MaiBot 更新”里重新更新\n"
-            exit 5
-        fi
-        branch="${'$'}pending_branch"
-        printf "$AUTO_FIX_LOG_PREFIX 上次更新 MaiBot 时被打断了，接着切到 %s 分支的 %s\n" "${'$'}branch" "${'$'}(git rev-parse --short "${'$'}pending_commit")"
-        git checkout --force --no-track -B "${'$'}branch" "${'$'}pending_commit"
-        """.trimIndent(),
-        reportScript(includeLatest = false)
-    )
-
     private fun script(vararg parts: String): ContainerScript =
         ContainerScript(
             body = parts.joinToString("\n"),
@@ -303,7 +258,7 @@ internal object MaiBotUpdateScripts {
     // - 目标代码支持到的版本：拉下来的提交里 migrations/builtin.py 的 LATEST_SCHEMA_VERSION 字面值；
     // - 库的版本：用 MaiBot 自己 .venv 里的 Python 读各库文件。库是 WAL 模式，新写的版本号可能还在 -wal 里，
     //   直接读文件头不可靠。先只读打开（MaiBot 运行中也不干扰它），打不开（例如缺 -shm）再普通打开读一次。
-    // 任一边读不到（上游改了写法、还没装依赖、还没有数据库）就留空，不拦，照旧更新。
+    // 查询时允许版本未知。切换前已有数据库必须能读取版本。
     private fun schemaVersionScript(strict: Boolean = false): String {
         val readUserVersionRo =
             "import sqlite3, sys; p = sys.argv[1]; print(sqlite3.connect(f'file:{p}?mode=ro', uri=True).execute('PRAGMA user_version').fetchone()[0])"

@@ -6,10 +6,8 @@ import org.maiwithu.maidroid.platform.qq.QqAdapterFiles
 
 // 仅读取限定格式的版本、通道和步骤，绝不上传自定义镜像 URL、路径或配置正文。
 internal fun runtimeFacts(paths: RuntimePaths, lines: List<String>, complete: Boolean): Map<String, String> = buildMap {
-    val work = File(paths.rootfsDir, ".maidroid-restore")
-    val staging = File(work, "MaiBot")
-    val operation = org.maiwithu.maidroid.maibot.update.OfficialInstall(paths.rootfsDir).interruptedBuild()?.first
-    val root = if (operation != null && staging.isDirectory) staging else paths.maiBotDir
+    val journal = org.maiwithu.maidroid.maibot.update.UpdateJournal(paths.rootfsDir)
+    val root = paths.maiBotDir
     val version = Regex("""\d{1,4}\.\d{1,4}\.\d{1,4}""")
     fun first(path: String, prefix: String) = runCatching {
         File(root, path).takeIf { it.isFile && it.length() < 16384 }?.useLines { seq ->
@@ -42,9 +40,7 @@ internal fun runtimeFacts(paths: RuntimePaths, lines: List<String>, complete: Bo
     }.getOrNull()?.takeIf(version::matches)?.let { put("installedBot", it) }
     put("phase", when {
         !complete -> "setup"
-        File(work, "previous").exists() -> "switch"
-        File(paths.rootfsDir, "root/.maidroid/maibot-update-pending").exists() -> "resume"
-        operation != null -> operation
+        journal.pending -> runCatching { journal.read().method }.getOrDefault("resume")
         else -> "runtime"
     })
 }
