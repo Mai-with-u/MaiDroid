@@ -24,6 +24,7 @@ import org.maiwithu.maidroid.runtime.ProcessExitOutcome
 import org.maiwithu.maidroid.runtime.RequestedExit
 import org.maiwithu.maidroid.runtime.RuntimeFileModes
 import org.maiwithu.maidroid.runtime.MirrorManager
+import org.maiwithu.maidroid.maibot.update.UpdateJournal
 import org.maiwithu.maidroid.runtime.NetworkMonitor
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.RuntimeReadiness
@@ -241,6 +242,11 @@ internal class MaiBotProcessSupervisor(
         }
         if (superviseJob?.isActive == true) return
 
+        // 开机广播、低电量恢复等入口也不能拉起同步了一半的环境。
+        if (UpdateJournal(paths.rootfsDir).pending) {
+            _status.update { it.copy(launchBlockedReason = "更新未完成，请在设置中继续同步依赖") }
+            return
+        }
         RuntimeFileModes.ensureExecutableBits(paths)
         val notReady = readiness.maiBotLaunchRequirements().firstOrNull { !it.ready }
         if (notReady != null) {

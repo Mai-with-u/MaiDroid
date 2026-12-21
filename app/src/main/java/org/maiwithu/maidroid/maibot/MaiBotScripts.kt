@@ -287,7 +287,7 @@ internal object MaiBotScripts {
 
                 # proot -0 下部分 wheel（如 opencv-python-headless）会解出只读目录，导致非 root 内核里 uv sync / rm -rf 报 EACCES。
                 maidroid_fix_venv_perms() {
-                    if [ -d .venv ]; then
+                    if [ -d .venv ] && [ ! -L .venv ]; then
                         chmod -R u+rwX .venv 2>/dev/null || true
                     fi
                 }
@@ -394,7 +394,9 @@ internal object MaiBotScripts {
                     fi
                 fi
 
-                if [ -d .venv ] && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN'; then
+                # 未知错误和临时故障保留原环境，只有明确指向本地虚拟环境损坏时才重建。
+                if [ -d .venv ] && [ ! -L .venv ] && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN' &&
+                    maidroid_uv_output_has 'not a valid virtual environment|invalid virtual environment|broken symlink.*[.]venv|[.]venv/.*(No such file|Permission denied)|failed to inspect Python interpreter at .*[.]venv'; then
                     printf "$AUTO_FIX_LOG_PREFIX uv sync 失败，虚拟环境可能已损坏，删掉 .venv 重建一次\n"
                     maidroid_remove_venv
                     maidroid_uv_sync && exit 0

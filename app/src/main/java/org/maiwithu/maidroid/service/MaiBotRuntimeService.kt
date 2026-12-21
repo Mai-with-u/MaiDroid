@@ -363,6 +363,7 @@ class MaiBotRuntimeService : Service() {
         // 拉起之前先按现在的网络写好容器的 DNS：首次引导时的网络可能早就换了，文件也可能被断电写空了
         serviceScope.launch { refreshContainerDns() }
 
+        if (appDependencies.maiBotUpdater.resumeIfPending()) return START_STICKY
         napCatProcess.start()
         snowLumaProcess.start()
         if (intent?.action == ACTION_RESTART_RUNTIME) {

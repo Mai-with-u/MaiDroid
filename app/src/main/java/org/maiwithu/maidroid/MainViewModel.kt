@@ -119,10 +119,6 @@ internal class MainViewModel(
                 dependencies.remoteOps.reportOnlineHeartbeat(force = true)
                 dependencies.appUpdater.checkOnLaunch()
                 if (dependencies.maiBotUpdater.repairIfNeeded()) return@collectLatest
-                if (dependencies.maiBotUpdater.offerInterruptedBuild()) {
-                    wakeMaiBot()
-                    return@collectLatest
-                }
                 if (autoUpdatingMaiBot) {
                     // 未完成的原地更新必须先续装；完整的旧环境可以边运行边检查。
                     if (!dependencies.maiBotUpdater.hasInterruptedUpdate()) wakeMaiBot()

@@ -155,7 +155,7 @@ internal class AppDependencies(context: Context) {
         QqOfficialPlatformManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager)
     }
     val maiBotUpdater: MaiBotUpdateManager by lazy {
-        MaiBotUpdateManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager) {
+        MaiBotUpdateManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager, networkMonitor) {
             remoteOps.reportRecovery(it)
         }
     }
