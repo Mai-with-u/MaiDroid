@@ -530,7 +530,7 @@ internal class NapCatPlatformManager(
             )
         }
         TerminalLog.append("[NapCat] 安装失败: ${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         if (waitForNetwork) {
             autoRetryJob = scope.launch {
                 withTimeoutOrNull(OFFLINE_RETRY_WAIT_MS) { network.connected.first { it } } ?: return@launch

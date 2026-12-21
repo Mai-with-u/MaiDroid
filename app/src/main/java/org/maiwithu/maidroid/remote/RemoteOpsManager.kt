@@ -32,7 +32,6 @@ import org.maiwithu.maidroid.diagnostics.FailureCause
 import org.maiwithu.maidroid.diagnostics.FailureStep
 import org.maiwithu.maidroid.diagnostics.backgroundScope
 import org.maiwithu.maidroid.diagnostics.latestExitReasonText
-import org.maiwithu.maidroid.diagnostics.parseFailureLogLine
 import org.maiwithu.maidroid.diagnostics.updateRemoteFailureHints
 import org.maiwithu.maidroid.maibot.maiBotRecentRunOutput
 import org.maiwithu.maidroid.platform.qq.QqClientChoice
@@ -42,7 +41,6 @@ import org.maiwithu.maidroid.runtime.NetworkStatus
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.writeTextAtomically
 import org.maiwithu.maidroid.settings.AppSettings
-import org.maiwithu.maidroid.terminal.AnsiText
 import org.maiwithu.maidroid.terminal.TerminalLog
 import java.io.File
 import java.time.Instant
@@ -177,15 +175,8 @@ internal class RemoteOpsManager(
                 applyManifest(restored, notifySystemBar = false)
             }
         }
-        // 在 Application 启动即无条件挂上终端失败监听，确保即使失败没有留在 UI 上也能捕获安装与更新现场
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            TerminalLog.lines.collect { line ->
-                val (code, message) = parseFailureLogLine(line) ?: return@collect
-                reportFailure(code)
-                val (step, cause) = AutoErrorExtractor.parseFailureCode(code) ?: return@collect
-                val snapshotLines = TerminalLog.logs.value.map(AnsiText::plain)
-                scheduleAutoErrorReport(step, cause, message, snapshotLines)
-            }
+            TerminalLog.failures.collect { reportFailure(it) }
         }
     }
 
@@ -353,15 +344,7 @@ internal class RemoteOpsManager(
     /** 失败提示卡片就绪时同时记错误码计数，并将高价值失败送入脱敏自动聚合上报队列。 */
     fun reportFailure(failure: Failure) {
         reportFailure(failure.code)
-        val snapshotLines = TerminalLog.logs.value.map(AnsiText::plain)
-        scheduleAutoErrorReport(failure.step, failure.cause, failure.message, snapshotLines)
-    }
-
-    /** 后台服务检测到 MaiBot 连续启动退出或受阻时自动调用，抓取纯 Python Traceback 上报。 */
-    fun reportMaiBotStartupFailure(failure: Failure) {
-        reportFailure(failure.code)
-        val snapshotLines = TerminalLog.logs.value.map(AnsiText::plain)
-        scheduleAutoErrorReport(failure.step, failure.cause, failure.message, snapshotLines)
+        scheduleAutoErrorReport(failure.step, failure.cause, failure.message, failure.evidence)
     }
 
     /** 冷启或后台服务拉起时补报尚未送达过的最新本地崩溃堆栈 / 原生崩溃记录。 */
@@ -415,25 +398,23 @@ internal class RemoteOpsManager(
                     )
                     AutoErrorCategory.MaiBotBoot -> {
                         val recentRunLines = maiBotRecentRunOutput(terminalPlainLines).lines()
-                        val hasTbInTerminal = recentRunLines.any { it.contains("Traceback (most recent call last):") }
-                        val fallbackTail = if (hasTbInTerminal) null else diag.readNewestMaiBotLogTail()
                         AutoErrorExtractor.buildMaiBotBootDraft(
                             step = step,
                             cause = cause,
                             message = message,
                             recentRunLines = recentRunLines,
-                            fallbackLogTail = fallbackTail,
+                            fallbackLogTail = null,
                             redactor = redactor
                         )
                     }
                     AutoErrorCategory.Crash -> return@withLock
                 }
-                sendAutoErrorLocked(draft)
+                sendAutoErrorLocked(draft, terminalPlainLines)
             }
         }
     }
 
-    private suspend fun sendAutoErrorLocked(draft: AutoErrorDraft): Boolean {
+    private suspend fun sendAutoErrorLocked(draft: AutoErrorDraft, evidence: List<String> = emptyList()): Boolean {
         val nowSec = Instant.now().epochSecond
         if (settings.wasAutoErrorFingerprintReportedRecently(draft.fingerprint, nowSec, AUTO_ERROR_COOLDOWN_SEC)) {
             return true
@@ -468,7 +449,7 @@ internal class RemoteOpsManager(
                 availableMemMb = lightMeta.availableMemMb,
                 lastExitReason = lightMeta.lastExitReason,
                 runtime = withContext(Dispatchers.IO) {
-                    runtimeFacts(paths, TerminalLog.logs.value, settings.setupComplete)
+                    runtimeFacts(paths, evidence, settings.setupComplete)
                 }
             )
         )

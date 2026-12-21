@@ -19,7 +19,9 @@ internal data class Failure(
     /** 给用户看的一句话，原来界面上显示的失败说明。 */
     val message: String,
     val cause: FailureCause? = null,
-    val remoteHint: FailureHintOverride? = null
+    val remoteHint: FailureHintOverride? = null,
+    // 只保留本任务失败附近的有界输出，展示与指纹不再从共享终端反推。
+    val evidence: List<String> = emptyList()
 ) {
     val code: String get() = cause?.let { "${step.code}/${it.code}" } ?: step.code
 
@@ -50,7 +52,8 @@ internal fun failureOf(step: FailureStep, message: String, output: String = mess
         step = step,
         message = message,
         cause = diagnoseFailureCause(diagnosticText),
-        remoteHint = diagnoseRemoteFailureHint(step.code, diagnosticText)
+        remoteHint = diagnoseRemoteFailureHint(step.code, diagnosticText),
+        evidence = commandEvidence(output)
     )
 }
 
@@ -191,6 +194,9 @@ internal enum class FailureCause(
         "手机存储满了。清理出一些空间后重试，设置页的“清理空间”可以删掉 MaiDroid 自己的下载缓存。",
         FailureAction.FreeUpStorage
     ),
+    ProcessKilled("PROC-KILLED", "进程被终止", "进程被强制结束，原因尚不确定。请重试，反复发生时导出诊断包。"),
+    AptVerifier("APT-VERIFY", "软件源签名验证工具执行失败", "无法运行 apt-key，请重新配置容器后重试。请勿跳过签名验证。"),
+    DpkgFailed("APT-DPKG", "系统软件包处理失败", "请重试安装以修复未完成的软件包，若仍失败请导出诊断包。"),
     OutOfMemory(
         "MEM-OOM", "内存不足",
         "进程因为内存不足被结束了。关掉其他占内存的应用后重试，或者重启一下手机。"

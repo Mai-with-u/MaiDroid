@@ -19,11 +19,11 @@ private fun rule(cause: FailureCause, vararg literals: String, extra: List<Regex
 
 private val FAILURE_RULES = listOf(
     rule(FailureCause.DiskFull, "No space left on device", "ENOSPC", "Disk quota exceeded", "存储空间不足"),
-    rule(
-        FailureCause.OutOfMemory, "MemoryError", "Cannot allocate memory", "Out of memory",
-        // 被 OOM killer 结束时，外层 shell 只打印一行 Killed
-        extra = listOf(Regex("""^\s*Killed\s*$""", RegexOption.MULTILINE))
-    ),
+    rule(FailureCause.OutOfMemory, "MemoryError", "Cannot allocate memory", "Out of memory"),
+    // 单独的 Killed 不能推断是谁发出的信号。
+    rule(FailureCause.ProcessKilled, "exit status 137", "命令退出码: 137",
+        extra = listOf(Regex("""^\s*Killed\s*$""", RegexOption.MULTILINE))),
+    rule(FailureCause.AptVerifier, "Unknown error executing apt-key"),
     rule(FailureCause.RateLimited, "429 Too Many Requests", "HTTP 429"),
     rule(FailureCause.UvPermission, "Failed to write to the client cache"),
     rule(FailureCause.UvCopy, "failed to copy file from /root/.cache/uv"),
@@ -79,7 +79,8 @@ private val FAILURE_RULES = listOf(
     rule(FailureCause.ConfigSyntax, "TOMLDecodeError", "tomlkit.exceptions", "Invalid TOML"),
     // MaiBot 自己先查端口，被占时报“HTTP 服务器 启动失败: 端口 8001 已被占用”，不再是系统的 EADDRINUSE
     rule(FailureCause.PortInUse, "Address already in use", "[Errno 98]", "EADDRINUSE", "已被占用"),
-    rule(FailureCause.DatabaseLocked, "database is locked")
+    rule(FailureCause.DatabaseLocked, "database is locked"),
+    rule(FailureCause.DpkgFailed, "dpkg: error processing", "Sub-process /usr/bin/dpkg returned an error")
 )
 
 /**

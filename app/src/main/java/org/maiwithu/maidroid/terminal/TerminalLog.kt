@@ -1,6 +1,7 @@
 package org.maiwithu.maidroid.terminal
 
 import android.util.Log
+import org.maiwithu.maidroid.diagnostics.Failure
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,17 @@ import kotlinx.coroutines.flow.update
 object TerminalLog {
     private const val TAG = "TerminalLog"
     private const val MAX_LOG_LINES = 800
+
+    // 只有业务层显式提交的失败才能触发上报。终端、插件和 SSH 打印的文字不能伪造事件。
+    private val _failures = MutableSharedFlow<Failure>(
+        extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    internal val failures = _failures.asSharedFlow()
+
+    internal fun appendFailure(failure: Failure, log: (String) -> Unit = ::append) {
+        log(failure.logLine())
+        _failures.tryEmit(failure)
+    }
 
     private val _logs = MutableStateFlow<List<String>>(emptyList())
 

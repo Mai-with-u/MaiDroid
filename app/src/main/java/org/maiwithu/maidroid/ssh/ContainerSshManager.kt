@@ -237,7 +237,7 @@ internal class ContainerSshManager(
                         phase = nextPhase,
                         failure = if (nextPhase == ContainerSshPhase.Failed) {
                             Failure(FailureStep.SshStart, "sshd 意外退出，退出码 $exitCode").also { failure ->
-                                TerminalLog.append(failure.logLine())
+                                TerminalLog.appendFailure(failure)
                             }
                         } else {
                             null
@@ -325,7 +325,7 @@ internal class ContainerSshManager(
 
     private fun fail(failure: Failure) {
         TerminalLog.append("[ContainerSSH] failed: ${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         _state.update {
             readState(
                 phase = ContainerSshPhase.Failed,

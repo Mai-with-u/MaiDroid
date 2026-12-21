@@ -1,6 +1,7 @@
 package org.maiwithu.maidroid.maibot
 
 import org.maiwithu.maidroid.terminal.useBoundedLines
+import org.maiwithu.maidroid.terminal.AnsiText
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -464,7 +465,17 @@ internal class MaiBotProcessSupervisor(
             pidField.getLong(this).toString()
         }.getOrDefault("unknown")
 
+    // 崩溃上报仅从麦麦自己的输出提取白名单栈帧，避免拼进并发运行的其他进程。
+    private val recent = ArrayDeque<String>()
+    fun recentOutput(): String = synchronized(recent) {
+        maiBotRecentRunOutput(recent.toList())
+    }
+
     private fun appendLog(line: String) {
+        synchronized(recent) {
+            if (recent.size == 120) recent.removeFirst()
+            recent.addLast(AnsiText.plain(line.take(800)))
+        }
         TerminalLog.append(line)
     }
 }

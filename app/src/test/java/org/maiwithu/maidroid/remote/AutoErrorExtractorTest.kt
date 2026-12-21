@@ -10,6 +10,34 @@ import org.maiwithu.maidroid.diagnostics.FailureStep
 import org.maiwithu.maidroid.diagnostics.LogRedactor
 
 class AutoErrorExtractorTest {
+    @Test
+    fun commandFailureDoesNotInheritBackgroundTitlesOrFingerprints() {
+        for (step in listOf(FailureStep.AppUpdateCheck, FailureStep.SshStart, FailureStep.UpdatePrecheck)) {
+            val message = if (step == FailureStep.SshStart) "sshd 意外退出，退出码 137" else "版本检查失败"
+            fun draft(line: String) = AutoErrorExtractor.buildInstallDraft(
+                step, null, message, listOf(line), true, testRedactor()
+            )
+            val clean = draft("")
+            for (line in listOf("[NapCat] [error] Worker failed", "[SnowLuma] INFO warmup errors=0",
+                "[ContainerSSH] send_error: Broken pipe")) {
+                val noisy = draft(line)
+                assertEquals(clean.fingerprint, noisy.fingerprint)
+                assertEquals(clean.title, noisy.title)
+                assertTrue(message in noisy.title)
+                assertFalse(noisy.contextText.contains(line))
+            }
+        }
+    }
+
+    @Test fun localConfigurationOnlyCountsAsTelemetry() {
+        for ((step, reason) in listOf(
+            FailureStep.UpdatePrecheck to "MaiBot 目录缺少 Git 信息，请恢复官方安装",
+            FailureStep.SnowLumaInstall to "SnowLuma 发行包内容不完整，请重新选择",
+            FailureStep.MaiBotCrash to "WebUI 监听地址无法解析，请检查配置",
+            FailureStep.SnowLumaAdapterConfig to "请在 WebUI 机器人管理页创建或启动 Bot，生成配置后将自动继续"
+        )) assertNull(AutoErrorExtractor.classifyForAutoReport(step, null, reason))
+    }
+
 
     @Test
     fun sshExitAndCopyFailuresIgnoreRandomPathsAndRedactWebSessions() {

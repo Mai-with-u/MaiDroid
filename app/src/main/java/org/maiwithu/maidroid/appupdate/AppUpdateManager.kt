@@ -262,7 +262,7 @@ internal class AppUpdateManager(
             }
         }
         TerminalLog.append("$LOG_PREFIX 启动时检查更新没有成功：${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         _state.update { it.copy(phase = AppUpdatePhase.Idle, progress = null) }
     }
 
@@ -452,7 +452,7 @@ internal class AppUpdateManager(
     // 失败说明和错误码都写进终端日志，弹窗显示错误码和建议
     private fun fail(action: AppUpdateAction, failure: Failure) {
         TerminalLog.append("$LOG_PREFIX 失败：${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         _state.update {
             it.copy(
                 phase = AppUpdatePhase.Failed,

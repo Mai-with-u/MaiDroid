@@ -37,10 +37,8 @@ import org.maiwithu.maidroid.diagnostics.backgroundScope
 import org.maiwithu.maidroid.maibot.MaiBotStartup
 import org.maiwithu.maidroid.maibot.MaiBotStartupResult
 import org.maiwithu.maidroid.maibot.failure
-import org.maiwithu.maidroid.maibot.maiBotRecentRunOutput
 import org.maiwithu.maidroid.maibot.shouldReportBackgroundMaiBotCrash
 import org.maiwithu.maidroid.runtime.ContainerDns
-import org.maiwithu.maidroid.terminal.AnsiText
 import org.maiwithu.maidroid.terminal.TerminalLog
 import java.util.TimeZone
 
@@ -302,7 +300,7 @@ class MaiBotRuntimeService : Service() {
                 if (blocked != null && blocked != lastReportedBlockedReason) {
                     lastReportedBlockedReason = blocked
                     MaiBotStartupResult.Blocked(blocked).failure("")?.let { failure ->
-                        appDependencies.remoteOps.reportMaiBotStartupFailure(failure)
+                        appDependencies.remoteOps.reportFailure(failure)
                     }
                 } else if (blocked == null) {
                     lastReportedBlockedReason = null
@@ -311,9 +309,9 @@ class MaiBotRuntimeService : Service() {
                     lastReportedConsecutiveExits = 0
                 } else if (shouldReportBackgroundMaiBotCrash(status.consecutiveExits, lastReportedConsecutiveExits)) {
                     lastReportedConsecutiveExits = status.consecutiveExits
-                    val recentOut = maiBotRecentRunOutput(TerminalLog.logs.value.map(AnsiText::plain))
+                    val recentOut = maiBotProcess.recentOutput()
                     MaiBotStartupResult.Crashed(status.consecutiveExits, status.lastExitCode).failure(recentOut)?.let { failure ->
-                        appDependencies.remoteOps.reportMaiBotStartupFailure(failure)
+                        appDependencies.remoteOps.reportFailure(failure)
                     }
                 }
             }

@@ -3,6 +3,7 @@ package org.maiwithu.maidroid.maibot
 import org.maiwithu.maidroid.diagnostics.AUTO_FIX_LOG_PREFIX
 import org.maiwithu.maidroid.diagnostics.Failure
 import org.maiwithu.maidroid.diagnostics.FailureStep
+import org.maiwithu.maidroid.diagnostics.commandEvidence
 import org.maiwithu.maidroid.diagnostics.failureOf
 import org.maiwithu.maidroid.runtime.ContainerCommandResult
 import org.maiwithu.maidroid.runtime.ContainerScript
@@ -49,7 +50,7 @@ internal enum class MaiBotDependencyStep(
     fun failure(result: ContainerCommandResult): Failure = failureOf(
         failureStep, failureMessage(result),
         if (this == Packages) result.output.substringAfterLast(AUTO_FIX_LOG_PREFIX) else result.output
-    )
+    ).copy(evidence = commandEvidence(result.output))
 }
 
 /**

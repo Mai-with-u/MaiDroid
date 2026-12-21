@@ -253,7 +253,7 @@ internal class MaiBotUpdateManager(
             return
         }
         TerminalLog.append("$LOG_PREFIX 启动时检查更新没有成功：${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         _state.update { it.copy(phase = MaiBotUpdatePhase.Idle, progressText = null) }
     }
 
@@ -587,7 +587,7 @@ internal class MaiBotUpdateManager(
             }
         }
         TerminalLog.append("$LOG_PREFIX 失败：${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         _state.update {
             it.copy(
                 phase = MaiBotUpdatePhase.Failed,
