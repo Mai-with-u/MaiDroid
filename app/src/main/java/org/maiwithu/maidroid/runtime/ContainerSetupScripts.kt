@@ -80,6 +80,12 @@ internal object ContainerSetupScripts {
                 maidroid_apt_write_sources ${shellQuote(primary.baseUrl)}
                 maidroid_apt_write_network_conf
                 maidroid_apt_reset_lists
+                # 兼容旧版已解包、卡在容器配置的安装。只让索引头重新请求，保留锁、断点和包。
+                # 重试或中断后可重复执行。正常运行和后续装包仍走 APT 的条件请求。
+                for release in /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Release; do
+                    [ -f "${'$'}release" ] && [ ! -L "${'$'}release" ] || continue
+                    touch -c -m -d @0 "${'$'}release"
+                done
                 """.trimIndent()
             ).joinToString("\n")
         )

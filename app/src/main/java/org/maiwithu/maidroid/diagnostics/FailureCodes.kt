@@ -184,7 +184,7 @@ internal enum class FailureCause(
     ),
     ClockSkew(
         "TIME-SKEW", "手机时间不对",
-        "证书或软件源签名显示还没生效或已经过期，说明手机时间偏差太大。打开“自动设置时间”后重试。",
+        "证书或软件源索引还没生效。请检查设备日期和时间，打开“自动设置时间”后重试。",
         FailureAction.DateSettings
     ),
     Tls(
@@ -216,6 +216,11 @@ internal enum class FailureCause(
         "MB-OLD", "MaiBot 版本过低，适配器无法加载",
         "当前 QQ 适配器要求更新版本的 MaiBot。请先更新 MaiBot 到最新版，再回来重试。",
         FailureAction.MaiBotUpdate
+    ),
+    AptIndexExpired(
+        "APT-EXPIRED", "软件源索引已过期",
+        "请检查设备日期和时间。如果时间正确，请换一个 Debian 软件源或稍后重试。",
+        FailureAction.DateSettings
     ),
     AptMirrorSyncing(
         "APT-HASH", "软件源文件校验没通过",

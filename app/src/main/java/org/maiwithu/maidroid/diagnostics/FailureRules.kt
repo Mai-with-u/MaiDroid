@@ -34,9 +34,9 @@ private val FAILURE_RULES = listOf(
     rule(FailureCause.MaiBotTooOld, "需要 MaiBot ", "低于最小要求"),
     // MaiBot 启动时发现数据库比代码新会拒绝启动（上游 src/common/database/migrations/bootstrap.py 的报错原文）
     rule(FailureCause.DatabaseDowngrade, "当前数据库版本高于代码内注册的最新迁移版本"),
-    // apt 的 Release 文件“还没生效 / 已经过期”，以及 TLS 证书“还没生效”，都是手机时间偏差太大
+    // 源索引过期也可能是镜像或本地缓存太旧，不能仅凭 invalid since 判定设备时间错误。
     rule(
-        FailureCause.ClockSkew, "is not valid yet", "invalid since", "certificate is not yet valid", "NotValidYet",
+        FailureCause.ClockSkew, "is not valid yet", "certificate is not yet valid", "NotValidYet",
         "CertificateNotYetValidException"
     ),
     rule(
@@ -63,6 +63,7 @@ private val FAILURE_RULES = listOf(
         "502 Bad Gateway", "503 Service Unavailable", "504 Gateway", "HTTP status client error",
         "HTTP status server error"
     ),
+    rule(FailureCause.AptIndexExpired, "is expired (invalid since"),
     rule(FailureCause.AptMirrorSyncing, "Hash Sum mismatch", "File has unexpected size", "Mirror sync in progress"),
     rule(
         FailureCause.AptLocked, "Could not get lock", "Unable to acquire the dpkg frontend lock",

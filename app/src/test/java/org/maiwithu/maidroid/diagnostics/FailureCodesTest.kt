@@ -74,6 +74,14 @@ class FailureCodesTest {
             )
         )
         assertEquals(
+            FailureCause.AptIndexExpired,
+            diagnoseFailureCause(
+                "Hit:2 http://deb.debian.org/debian bookworm-updates InRelease\n" +
+                    "E: Release file for http://deb.debian.org/debian/dists/bookworm-updates/InRelease " +
+                    "is expired (invalid since 162d 5h 25min 57s). Updates for this repository will not be applied."
+            )
+        )
+        assertEquals(
             FailureCause.AptMirrorSyncing,
             diagnoseFailureCause("E: Failed to fetch http://mirrors.tuna.tsinghua.edu.cn/debian/x.deb  Hash Sum mismatch")
         )

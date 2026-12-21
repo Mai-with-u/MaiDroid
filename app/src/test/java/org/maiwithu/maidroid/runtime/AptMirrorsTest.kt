@@ -7,6 +7,61 @@ import org.junit.Test
 import org.maiwithu.maidroid.ssh.ContainerSshScripts
 
 class AptMirrorsTest {
+    @Test fun bundledAptListsDoNotReplaceFreshRepositoryMetadata() {
+        assertTrue(RuntimeAssets.isBundledAptList("./var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_InRelease"))
+        assertTrue(RuntimeAssets.isBundledAptList("var/lib/apt/lists/example_Packages"))
+        assertFalse(RuntimeAssets.isBundledAptList("./var/lib/dpkg/status"))
+        assertFalse(RuntimeAssets.isBundledAptList("./var/lib/apt/extended_states"))
+    }
+
+    @Test fun interruptedSetupRevalidatesOnlyReleaseHeadersAndFallsBackOnExpiredMirror() {
+        val shell = if (java.io.File.separatorChar == '\\') "C:/Program Files/Git/bin/bash.exe" else "/bin/bash"
+        org.junit.Assume.assumeTrue(java.io.File(shell).isFile)
+        val configure = ContainerSetupScripts.configureAptMirror(AptMirrors.ALL.take(2)).body
+            .replace("/etc/apt/", "./etc/").replace("/tmp/", "./").replace("/var/lib/apt/", "./")
+        val fixture = """
+            set -e
+            work="${'$'}(mktemp -d)"
+            cd "${'$'}work"
+            trap 'rm -rf "${'$'}work"' EXIT
+            mkdir -p lists/partial
+            echo signed > lists/a_InRelease
+            echo signed > lists/b_Release
+            touch -d @0 lists/a_InRelease
+            for f in lists/lock lists/partial/c_InRelease lists/a_Packages; do
+                echo keep > "${'$'}f"
+            done
+            $configure
+            for f in lists/a_InRelease lists/b_Release; do
+                test "${'$'}(cat "${'$'}f")" = signed
+                test "${'$'}(stat -c %Y "${'$'}f")" = 0
+            done
+            dpkg() { :; }
+            apt-get() {
+                case "${'$'}*" in
+                    *update)
+                        echo attempt >> attempts
+                        if grep -q tuna etc/sources.list; then
+                            echo 'E: Release file for http://example.org/InRelease is expired (invalid since 162d 5h).'
+                            return 100
+                        fi;;
+                    *) echo installed > result;;
+                esac
+            }
+            maidroid_apt_install git
+            test "${'$'}(wc -l < attempts)" -eq 2
+            test "${'$'}(cat result)" = installed
+            for f in lists/lock lists/partial/c_InRelease lists/a_Packages; do
+                test "${'$'}(cat "${'$'}f")" = keep
+                test "${'$'}(stat -c %Y "${'$'}f")" -gt 0
+            done
+        """.trimIndent()
+        val proc = ProcessBuilder(shell, "-s").redirectErrorStream(true).start()
+        proc.outputStream.bufferedWriter().use { it.write(fixture + "\n") }
+        val log = proc.inputStream.bufferedReader().readText()
+        assertEquals(log, 0, proc.waitFor())
+    }
+
     @Test fun interruptedInstallResumesWithoutChangingTrustOrRemovingPackages() {
         val shell = if (java.io.File.separatorChar == '\\') "C:/Program Files/Git/bin/bash.exe" else "/bin/sh"
         org.junit.Assume.assumeTrue(java.io.File(shell).isFile)

@@ -51,9 +51,9 @@ internal object AptMirrors {
     // 排除掉的几种（空间满、时间不对）换源也一样失败。
     private const val FETCH_FAILED_PATTERN =
         "Failed to fetch|Unable to fetch|Some index files failed|Hash Sum mismatch|File has unexpected size|" +
-            "Mirror sync in progress|Temporary failure resolving|Could not resolve|Could not connect|" +
+            "Mirror sync in progress|Release file .* is expired|Temporary failure resolving|Could not resolve|Could not connect|" +
             "Connection failed|Connection timed out|Unable to connect|Unable to locate package"
-    private const val NOT_MIRROR_PATTERN = "No space left on device|is not valid yet|invalid since"
+    private const val NOT_MIRROR_PATTERN = "No space left on device|is not valid yet"
 
     /**
      * 定义换源用的 shell 函数，按入参 [mirrors] 决定首选与兜底顺序；

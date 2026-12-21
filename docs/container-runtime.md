@@ -126,7 +126,7 @@ git 默认不检测传输停滞，镜像连上后卡住会一直等。两个函�
 
 #### 软件源镜像（APT 与 PyPI）
 
-- `AptMirrors` 提供清华、中科大、阿里云镜像和 Debian 官方源（均用 http，rootfs 刚解包时还没有 CA 证书，软件包本身有 apt 签名校验）。OOBE 写入当前优先源；`maidroid_apt_install` 更新索引、安装软件包，下载失败（连不上、超时、`Hash Sum mismatch`、镜像正在同步）就按顺序换源并重新验证索引，保留已下载的软件包和断点，终端里打一行 `[自动修复]`。换成功的源留在 `sources.list` 里，之后的 apt（例如容器 SSH 装 sshd）都用它。空间满、手机时间不对（`is not valid yet`）时换源也一样失败，不换，直接报错。
+- `AptMirrors` 提供清华、中科大、阿里云镜像和 Debian 官方源（均用 http，rootfs 刚解包时还没有 CA 证书，软件包本身有 apt 签名校验）。新解包跳过 rootfs 自带的旧 APT 索引。旧版解包会让索引的修改时间变成安装时间，导致服务器返回 304，继续使用过期索引。OOBE 配置源时将已有 Release 和 InRelease 的修改时间归零，重新获取并校验索引，保留锁和断点。索引过期会尝试换源，仍过期时提示 `APT-EXPIRED`。`maidroid_apt_install` 更新索引、安装软件包，下载失败（连不上、超时、`Hash Sum mismatch`、镜像正在同步）就按顺序换源并重新验证索引，保留已下载的软件包和断点，终端里打一行 `[自动修复]`。换成功的源留在 `sources.list` 里，之后的 apt（例如容器 SSH 装 sshd）都用它。空间满、手机时间不对（`is not valid yet`）时换源也一样失败，不换，直接报错。
 - `PyPiMirrors` 提供阿里云、腾讯云、中科大与 PyPI 官方源，由 `MirrorManager` 统一测速并在 `uv sync` 下载失败时按顺序自动轮换。
 
 ### 容器 DNS
