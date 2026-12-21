@@ -20,10 +20,16 @@ class UvPinTest {
             HOME="$(mktemp -d)" || exit 1
             cd "${'$'}HOME" || exit 1
             trap 'rm -rf "${'$'}HOME"' EXIT
+            mkdir .venv && touch .venv/keep
             uv() {
                 if [ "$1" = --version ]; then echo 'uv 0.13.0'; return 0; fi
                 echo "attempt ${'$'}UV_CONCURRENT_DOWNLOADS"
-                if [ "${'$'}mode" = http ]; then
+                if [ "${'$'}mode" = unknown ]; then
+                    echo "unexpected failure"
+                elif [ "${'$'}mode" = damaged ]; then
+                    [ ! -f .venv/keep ] && return 0
+                    echo "not a valid virtual environment"
+                elif [ "${'$'}mode" = http ]; then
                     [ "${'$'}UV_CONCURRENT_DOWNLOADS" = 1 ] && return 0
                     echo 'HTTP status client error (429 Too Many Requests)'
                 else
@@ -35,15 +41,18 @@ class UvPinTest {
             (
             $body
             )
+            rc=${'$'}?
+            if [ "${'$'}mode" != damaged ]; then test -f .venv/keep || exit 99; fi
+            exit ${'$'}rc
         """.trimIndent()
-        for (mode in listOf("copy", "http")) {
+        for (mode in listOf("copy", "http", "unknown", "damaged")) {
             val pb = ProcessBuilder(shell, "-s").redirectErrorStream(true)
             pb.environment()["mode"] = mode
             val proc = pb.start()
             proc.outputStream.bufferedWriter().use { it.write(fixture + "\n") }
             val log = proc.inputStream.bufferedReader().readText()
-            assertEquals(log, if (mode == "copy") 1 else 0, proc.waitFor())
-            assertEquals(log, 2, log.lines().count { it.startsWith("attempt ") })
+            assertEquals(log, if (mode in listOf("copy", "unknown")) 1 else 0, proc.waitFor())
+            assertEquals(log, if (mode == "unknown") 1 else 2, log.lines().count { it.startsWith("attempt ") })
         }
     }
 

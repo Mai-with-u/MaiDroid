@@ -96,6 +96,10 @@ class UpdateJournalTest {
             git commit -qam new
         """.trimIndent())
         val direct = listOf(GitHubMirror("直连", ""))
+        // 本地远端没有该分支，fetch 失败时不得切换源码。
+        sh("sleep() { :; }\n" + MaiBotUpdateScripts.fetchLatest("missing", direct).body, success = false)
+        assertEquals("old", File(repo, "bot.py").readText().trim())
+        assertEquals("marker", File(repo, ".venv/keep").readText().trim())
         val report = parseMaiBotUpdateReport(sh(MaiBotUpdateScripts.fetchLatest("dev", direct).body))
         assertEquals("main", report.currentBranch)
         val plan = PendingUpdate(GitRevision(MaiBotChannel.Testing, report.latest!!.commit))
@@ -108,6 +112,10 @@ class UpdateJournalTest {
             assertEquals("plugin", File(repo, "plugins/custom/config.toml").readText().trim())
         }
         assertEquals("old", File(repo, "bot.py").readText().trim())
+        sh("git add -f data/MaiBot.db-wal")
+        sh(MaiBotUpdateScripts.preflight(plan).body, success = false)
+        assertEquals("WAL", File(repo, "data/MaiBot.db-wal").readText().trim())
+        sh("git reset -q HEAD -- data/MaiBot.db-wal")
         apply(plan)
         sh("echo edited > bot.py")
         apply(plan)

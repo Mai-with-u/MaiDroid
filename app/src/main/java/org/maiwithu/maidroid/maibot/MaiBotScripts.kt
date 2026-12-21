@@ -255,7 +255,7 @@ internal object MaiBotScripts {
      * 1. 先检查 [pyPiMirrors] 首选（自动测速最快源或用户指定/自定义源）是否与当前生效的 PYPI_INDEX_FILE 一致，
      *    若不一致则立即切换 UV_INDEX 并更新记忆文件（同时清掉锁死旧源的 uv.lock）；
      * 2. 下载失败按 [pyPiMirrors] 剩余顺序自动换源兜底并记住成功项；
-     * 3. 非下载问题时尝试删除损坏的 .venv 重建一次。
+     * 3. 只有明确的虚拟环境损坏才重建一次，其他失败保留已有包。
      */
     fun syncDependencies(pyPiMirrors: List<PyPiMirror> = PyPiMirrors.ALL): ContainerScript {
         val ordered = (pyPiMirrors.ifEmpty { PyPiMirrors.ALL } +
@@ -307,7 +307,8 @@ internal object MaiBotScripts {
                     chmod -R u+rwX "${'$'}broken_venv" 2>/dev/null || true
                     rm -rf "${'$'}broken_venv" 2>/dev/null || true
                 done
-                maidroid_fix_venv_perms
+                # 普通增量同步不递归 chmod 整个虚拟环境，仅在本轮遇到权限错误时修复。
+                fixed_perms=0
 
                 printf '[uv] sync version=%s\n' "$(uv --version)"
                 # 每次同步独立记录退出码，避免被杀后沿用上次成功状态。
@@ -349,9 +350,14 @@ internal object MaiBotScripts {
                         ! maidroid_uv_output_has '$UV_NOT_FIXABLE_PATTERN'; then
                         fresh_cache=1
                         printf "$AUTO_FIX_LOG_PREFIX 本地缓存异常，用独立缓存重试一次\n"
-                        export UV_CACHE_DIR=/root/.cache/uv-repair-$UV_VERSION
-                        mkdir -p "${'$'}UV_CACHE_DIR" || exit 1
-                        [ ! -L "${'$'}UV_CACHE_DIR" ] && chmod -R u+rwX "${'$'}UV_CACHE_DIR" || exit 1
+                        export UV_CACHE_DIR="${'$'}uv_tmp/cache"
+                        maidroid_uv_sync
+                        return ${'$'}?
+                    elif [ "${'$'}fixed_perms" = 0 ] && maidroid_uv_output_has 'Permission denied' &&
+                        maidroid_uv_output_has '[.]venv/'; then
+                        fixed_perms=1
+                        printf "$AUTO_FIX_LOG_PREFIX 修复虚拟环境权限并重试\n"
+                        maidroid_fix_venv_perms
                         maidroid_uv_sync
                         return ${'$'}?
                     fi
@@ -396,7 +402,7 @@ internal object MaiBotScripts {
 
                 # 未知错误和临时故障保留原环境，只有明确指向本地虚拟环境损坏时才重建。
                 if [ -d .venv ] && [ ! -L .venv ] && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN' &&
-                    maidroid_uv_output_has 'not a valid virtual environment|invalid virtual environment|broken symlink.*[.]venv|[.]venv/.*(No such file|Permission denied)|failed to inspect Python interpreter at .*[.]venv'; then
+                    maidroid_uv_output_has 'not a valid virtual environment|invalid virtual environment|broken symlink.*[.]venv|[.]venv/bin/python.*No such file|failed to inspect Python interpreter at .*[.]venv'; then
                     printf "$AUTO_FIX_LOG_PREFIX uv sync 失败，虚拟环境可能已损坏，删掉 .venv 重建一次\n"
                     maidroid_remove_venv
                     maidroid_uv_sync && exit 0

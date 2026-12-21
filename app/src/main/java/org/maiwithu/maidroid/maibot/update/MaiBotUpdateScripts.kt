@@ -110,7 +110,7 @@ internal object MaiBotUpdateScripts {
     private const val REPAIR_DIR = "/root/.maidroid/maibot-git-repair"
     fun checkRepository() = script(
         repositoryPrelude(),
-        "test -d .git && test ! -L .git && git cat-file -e 'HEAD^{commit}' || exit 3",
+        "git cat-file -e 'HEAD^{commit}' || exit 3",
         "git ls-files --stage >/dev/null",
         "git fsck --connectivity-only --no-reflogs HEAD"
     )
@@ -120,6 +120,7 @@ internal object MaiBotUpdateScripts {
             set -e
             mkdir -p /opt/MaiBot $REPAIR_DIR
             test ! -L $REPAIR_DIR
+            test ! -L /opt/MaiBot
             maidroid_github_clone ${shellQuote(MaiBotScripts.REPOSITORY_URL)} $REPAIR_DIR/repo \
                 -c core.createObject=rename --no-checkout --branch ${channel.branch} --single-branch --depth=1
             cd $REPAIR_DIR/repo
@@ -151,7 +152,7 @@ internal object MaiBotUpdateScripts {
         "test ! -L $REPAIR_DIR && rm -rf $REPAIR_DIR/repo $REPAIR_DIR/old"
     )
 
-    // 在落下续装记录前检查确切提交，禁止 Git 覆盖用户目录。新仓库在临时目录中校验。
+    // 在写入续装记录前检查确切提交，禁止 Git 覆盖用户目录。新仓库在临时目录中校验。
     fun preflight(plan: PendingUpdate): ContainerScript {
         val target = requireNotNull(plan.target)
         val gitDir = if (plan.stage == UpdateStage.RestoreGit) "export GIT_DIR=$REPAIR_DIR/repo/.git" else ""
@@ -162,6 +163,8 @@ internal object MaiBotUpdateScripts {
             branch=${target.channel.branch}
             git cat-file -e "${'$'}remote_ref:bot.py"
             git cat-file -e "${'$'}remote_ref:pyproject.toml"
+            protected="$(git ls-files --cached -- host bots config data .env .venv)"
+            if [ -n "${'$'}protected" ]; then echo 'Git 索引包含用户数据，已取消更新'; exit 1; fi
             for tree in HEAD "${'$'}remote_ref"; do
                 protected="$(git ls-tree --name-only "${'$'}tree" -- host bots config data .env .venv)"
                 if [ -n "${'$'}protected" ]; then echo '仓库跟踪了用户数据目录，已取消更新'; exit 1; fi
@@ -211,7 +214,7 @@ internal object MaiBotUpdateScripts {
         export GIT_CONFIG_KEY_0=safe.directory
         export GIT_CONFIG_VALUE_0="${'$'}install_dir"
         cd "${'$'}install_dir"
-        if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        if [ ! -d .git ] || [ -L .git ] || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             printf "[MaiBotUpdate] %s is not a git repository, online update is unavailable\n" "${'$'}install_dir"
             exit 3
         fi

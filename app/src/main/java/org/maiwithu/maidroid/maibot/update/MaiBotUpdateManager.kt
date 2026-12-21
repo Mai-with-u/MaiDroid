@@ -347,8 +347,20 @@ internal class MaiBotUpdateManager(
         ))
     }
 
-    private suspend fun resumePending(): Failure? =
-        runUpdate(withContext(Dispatchers.IO) { journal.read() }, resuming = true)
+    private suspend fun resumePending(): Failure? {
+        val plan = withContext(Dispatchers.IO) { journal.read() }
+        if (plan.stage == UpdateStage.Sync) {
+            // SSH 可能在中断期间改了 HEAD。不能用不同版本的源码完成本轮同步。
+            val revision = runCommand(MaiBotUpdateScripts.installedRevision(), false)
+            val current = parseMaiBotUpdateReport(revision.output)
+            if (!revision.success || current.installed?.commit != plan.target?.commit ||
+                current.currentBranch != plan.target?.channel?.branch) {
+                return Failure(FailureStep.UpdateReset, "续装期间仓库已变化，请在设置中恢复官方安装")
+            }
+            applyReport(current)
+        }
+        return runUpdate(plan, resuming = true)
+    }
 
     private suspend fun runUpdate(plan: PendingUpdate, resuming: Boolean = false): Failure? {
         // 拉取失败时不运行 uv。切换前确认工具可用，只有 uv sync 必须在停机后执行。
@@ -432,7 +444,6 @@ internal class MaiBotUpdateManager(
                 TerminalLog.append("$LOG_PREFIX MaiDroid 已更新，后台检查 MaiBot 上游版本")
             }
             // 只有上次更新未完成时才需要在启动前进入维护。
-            // 不论结果如何（包括意外异常）最后都拉起麦麦
             val outcome = try {
                 if (resuming) {
                     resumePending()?.let { AutoUpdateOutcome.Failed(it) } ?: AutoUpdateOutcome.Updated
@@ -443,8 +454,6 @@ internal class MaiBotUpdateManager(
                 AutoUpdateOutcome.Failed(
                     Failure(FailureStep.UpdateReset, "更新时出了意外错误：${e.message ?: e.javaClass.simpleName}")
                 )
-            } finally {
-                if (!hasInterruptedUpdate()) restartMaiBot()
             }
 
             when (outcome) {
