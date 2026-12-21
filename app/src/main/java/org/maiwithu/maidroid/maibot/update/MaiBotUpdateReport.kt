@@ -23,7 +23,8 @@ internal data class MaiBotUpdateReport(
     val latest: MaiBotRevision?,
     val localChangeCount: Int?,
     val targetSchemaVersion: Int? = null,
-    val databaseSchemaVersion: Int? = null
+    val databaseSchemaVersion: Int? = null,
+    val currentBranch: String? = null
 ) {
     val hasUpdate: Boolean
         get() = installed != null && latest != null && installed.commit != latest.commit
@@ -40,6 +41,7 @@ internal data class MaiBotUpdateReport(
 /** 脚本与 Kotlin 之间的结果约定：脚本按 KEY=VALUE 每行打印一项，其余输出照常进终端日志。 */
 internal object MaiBotUpdateReportKeys {
     const val PREFIX = "MAIDROID_UPDATE_"
+    const val CURRENT_BRANCH = "${PREFIX}CURRENT_BRANCH"
     const val BRANCH = "${PREFIX}BRANCH"
     const val INSTALLED = "${PREFIX}INSTALLED"
     const val LATEST = "${PREFIX}LATEST"
@@ -72,6 +74,7 @@ internal fun parseMaiBotUpdateReport(output: String): MaiBotUpdateReport {
         .forEach { line -> values[line.substringBefore('=')] = line.substringAfter('=') }
 
     return MaiBotUpdateReport(
+        currentBranch = values[MaiBotUpdateReportKeys.CURRENT_BRANCH],
         branch = values[MaiBotUpdateReportKeys.BRANCH]?.trim()?.ifBlank { null },
         installed = values[MaiBotUpdateReportKeys.INSTALLED]?.let(::parseMaiBotRevision),
         latest = values[MaiBotUpdateReportKeys.LATEST]?.let(::parseMaiBotRevision),

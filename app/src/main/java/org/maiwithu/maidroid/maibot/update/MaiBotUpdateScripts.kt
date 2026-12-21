@@ -83,7 +83,7 @@ internal object MaiBotUpdateScripts {
 
     /**
      * 动源码之前记下要切到的分支和提交（一行“分支 提交”）。在线更新、切换通道、自动升级成功后由宿主侧删掉；
-     * 做到一半应用闪退、被系统结束或断电时它还在，下次打开时 resumeInterrupted 照着它把源码切完、依赖装完。
+     * 做到一半应用闪退、被系统结束或断电时它还在，下次打开时 UpdateJournal 照着它把源码切完、依赖装完。
      */
     const val UPDATE_PENDING_FILE = "/root/.maidroid/maibot-update-pending"
 
@@ -133,30 +133,93 @@ internal object MaiBotUpdateScripts {
         reportScript(includeLatest = true)
     )
 
-    /**
-     * 拉取 -> 确认数据库不会降级 -> 丢弃本地改动并硬重置到上游。调用前必须先停掉 MaiBot，避免运行中源码被替换。
-     * targetBranch 为空时跟随当前分支（在线更新）；不为空时拉取这个分支并切过去（切换版本通道）。
-     * 会降级时以退出码 4 结束，源码和分支都不动。
-     */
-    fun fetchAndReset(
-        targetBranch: String? = null,
-        gitHubMirrors: List<GitHubMirror> = GitHubMirrors.ALL
-    ): ContainerScript = script(
-        GitHubMirrors.shellFunctions(gitHubMirrors),
-        repositoryPrelude(targetBranch),
-        staleGitLockScript(),
-        fetchScript(),
-        schemaVersionScript(),
-        refuseDatabaseDowngradeScript(),
-        resetScript(),
-        reportScript(includeLatest = true)
+    // 缺少仓库、Git 索引损坏或者旧提交缺对象时才重新获取 Git 元数据，不复制工作树。
+    private const val REPAIR_DIR = "/root/.maidroid/maibot-git-repair"
+    fun checkRepository() = script(
+        repositoryPrelude(),
+        "test -d .git && test ! -L .git && git cat-file -e 'HEAD^{commit}' || exit 3",
+        "git ls-files --stage >/dev/null",
+        "git fsck --connectivity-only --no-reflogs HEAD"
     )
 
-    /**
-     * 接着做完上次被打断的更新，不联网：读 UPDATE_PENDING_FILE -> 清掉打断时留下的 git 锁 ->
-     * 确认那个提交已经拉到本地 -> 切过去（丢弃切到一半的工作区）-> 报出版本。依赖由调用方随后照常重装。
-     * 记录读不出、提交不在本地时以退出码 5 结束，源码不动，交给用户在设置页重新更新。
-     */
+    fun prepareRepository(channel: MaiBotChannel, mirrors: List<GitHubMirror>) = ContainerScript(
+        GitHubMirrors.shellFunctions(mirrors) + "\n" + """
+            set -e
+            mkdir -p /opt/MaiBot $REPAIR_DIR
+            test ! -L $REPAIR_DIR
+            maidroid_github_clone ${shellQuote(MaiBotScripts.REPOSITORY_URL)} $REPAIR_DIR/repo \
+                -c core.createObject=rename --no-checkout --branch ${channel.branch} --single-branch --depth=1
+            cd $REPAIR_DIR/repo
+            git fsck --connectivity-only HEAD
+            git cat-file -e HEAD:bot.py
+            git cat-file -e HEAD:pyproject.toml
+            printf "%s=%s\n" ${MaiBotUpdateReportKeys.LATEST} "$(git log -1 --format='%H%x09%ct%x09%s' HEAD)"
+        """.trimIndent()
+    )
+
+    // 交换过程被打断时，临时 .git 是否还在能区分两次改名的位置。
+    private fun installRepository(target: GitRevision) = """
+        set -e
+        test ! -L $REPAIR_DIR
+        if [ -d $REPAIR_DIR/repo/.git ]; then
+            test "$(git -C $REPAIR_DIR/repo rev-parse HEAD)" = ${target.commit}
+            if [ -e .git ] || [ -L .git ]; then
+                test ! -e $REPAIR_DIR/old
+                mv .git $REPAIR_DIR/old
+                sync
+            fi
+            mv $REPAIR_DIR/repo/.git .git
+            sync
+        fi
+        test "$(git rev-parse HEAD)" = ${target.commit}
+    """.trimIndent()
+
+    fun cleanupRepository() = ContainerScript(
+        "test ! -L $REPAIR_DIR && rm -rf $REPAIR_DIR/repo $REPAIR_DIR/old"
+    )
+
+    // 在落下续装记录前检查确切提交，禁止 Git 覆盖用户目录。新仓库在临时目录中校验。
+    fun preflight(plan: PendingUpdate): ContainerScript {
+        val target = requireNotNull(plan.target)
+        val gitDir = if (plan.stage == UpdateStage.RestoreGit) "export GIT_DIR=$REPAIR_DIR/repo/.git" else ""
+        return script(
+            "set -e\n$gitDir",
+            """
+            remote_ref=${target.commit}
+            branch=${target.channel.branch}
+            git cat-file -e "${'$'}remote_ref:bot.py"
+            git cat-file -e "${'$'}remote_ref:pyproject.toml"
+            for tree in HEAD "${'$'}remote_ref"; do
+                protected="$(git ls-tree --name-only "${'$'}tree" -- host bots config data .env .venv)"
+                if [ -n "${'$'}protected" ]; then echo '仓库跟踪了用户数据目录，已取消更新'; exit 1; fi
+            done
+            """.trimIndent(),
+            schemaVersionScript(strict = true),
+            refuseDatabaseDowngradeScript()
+        )
+    }
+
+    // 只使用已落盘的目标 SHA。更新同分支、切换通道、回退旧版和中断后重试共用这个入口。
+    fun checkout(plan: PendingUpdate): ContainerScript {
+        val target = requireNotNull(plan.target)
+        return script(
+            if (plan.stage == UpdateStage.RestoreGit) installRepository(target) else "",
+            repositoryPrelude(target.channel.branch),
+            staleGitLockScript(),
+            """
+            remote_ref=${target.commit}
+            git cat-file -e "${'$'}remote_ref^{commit}"
+            if [ "${'$'}current_branch" = "${'$'}branch" ]; then
+                git reset --hard "${'$'}remote_ref"
+            else
+                git checkout --force --no-track -B "${'$'}branch" "${'$'}remote_ref"
+            fi
+            test "$(git rev-parse HEAD)" = "${'$'}remote_ref"
+            """.trimIndent(),
+            reportScript(includeLatest = false)
+        )
+    }
+
     fun resumeInterrupted(): ContainerScript = script(
         repositoryPrelude(),
         staleGitLockScript(),
@@ -254,12 +317,16 @@ internal object MaiBotUpdateScripts {
         return """
         target_schema="${'$'}(git show "${'$'}remote_ref:$SCHEMA_SOURCE_PATH" 2>/dev/null | awk ${shellQuote(TARGET_SCHEMA_AWK)})"
         database_schema=""
-        if [ -x .venv/bin/python ]; then
+        python=.venv/bin/python
+        if [ ! -x "${'$'}python" ]; then
+            python="$(cd /tmp && /root/.local/bin/uv python find --offline 3.13 2>/dev/null || true)"
+        fi
+        if [ -x "${'$'}python" ] || [ "${if (strict) "yes" else "no"}" = yes ]; then
             for db_file in $DATABASE_PATH bots/*/$DATABASE_PATH; do
                 [ -f "${'$'}db_file" ] || continue
                 $requireSchema
-                ver="${'$'}(.venv/bin/python -c ${shellQuote(readUserVersionRo)} "${'$'}db_file" 2>/dev/null ||
-                    .venv/bin/python -c ${shellQuote(readUserVersionRw)} "${'$'}db_file" 2>/dev/null || true)"
+                ver="${'$'}("${'$'}python" -c ${shellQuote(readUserVersionRo)} "${'$'}db_file" 2>/dev/null ||
+                    "${'$'}python" -c ${shellQuote(readUserVersionRw)} "${'$'}db_file" 2>/dev/null || true)"
                 case "${'$'}ver" in
                     ""|*[!0-9]*) $unreadable ;;
                 esac
@@ -282,31 +349,6 @@ internal object MaiBotUpdateScripts {
         fi
         """.trimIndent()
 
-    // 用户改过的源码文件先在终端日志里列一遍（知道还原了什么），再硬重置到上游；被忽略的文件不受影响。
-    // 要跟随的分支和当前分支不同（切换通道，或从分离 HEAD 回到 main）时，在上游提交上新建或重置本地分支并切过去：
-    // checkout --force 丢弃受版本管理文件的改动、覆盖挡路的未跟踪文件，效果等同切过去后再 reset --hard。
-    // --no-track：浅克隆的 origin 只登记了 main，跟踪信息本来也设不上，显式关掉，不随 git 版本和配置变化。
-    // 动源码前先把“要切到哪”写进 UPDATE_PENDING_FILE（写临时文件再改名，不会留下半截记录），见 resumeInterrupted。
-    private fun resetScript(): String =
-        """
-        changed="${'$'}(git status --porcelain --untracked-files=no $USER_CHANGES_PATHSPEC)"
-        if [ -n "${'$'}changed" ]; then
-            printf "[MaiBotUpdate] discarding local changes to tracked files:\n%s\n" "${'$'}changed"
-        fi
-        mkdir -p ${shellQuote(UPDATE_PENDING_FILE.substringBeforeLast('/'))}
-        printf '%s %s\n' "${'$'}branch" "${'$'}(git rev-parse "${'$'}remote_ref")" > ${shellQuote("$UPDATE_PENDING_FILE.tmp")}
-        mv ${shellQuote("$UPDATE_PENDING_FILE.tmp")} ${shellQuote(UPDATE_PENDING_FILE)}
-        # 先持久化目标提交和续装记录，再动工作树。
-        sync || exit 1
-        if [ "${'$'}current_branch" != "${'$'}branch" ]; then
-            printf "[MaiBotUpdate] switching from %s to %s at %s\n" "${'$'}{current_branch:-detached HEAD}" "${'$'}branch" "${'$'}(git rev-parse --short "${'$'}remote_ref")"
-            git checkout --force --no-track -B "${'$'}branch" "${'$'}remote_ref"
-        else
-            printf "[MaiBotUpdate] resetting to %s\n" "${'$'}(git rev-parse --short "${'$'}remote_ref")"
-            git reset --hard "${'$'}remote_ref"
-        fi
-        """.trimIndent()
-
     private fun reportScript(includeLatest: Boolean): String {
         val latestLine = if (includeLatest) {
             "maidroid_report_revision ${MaiBotUpdateReportKeys.LATEST} \"${'$'}remote_ref\""
@@ -314,6 +356,7 @@ internal object MaiBotUpdateScripts {
             ""
         }
         return """
+        printf "%s=%s\n" ${MaiBotUpdateReportKeys.CURRENT_BRANCH} "${'$'}current_branch"
         printf "%s=%s\n" ${MaiBotUpdateReportKeys.BRANCH} "${'$'}branch"
         maidroid_report_revision ${MaiBotUpdateReportKeys.INSTALLED} HEAD
         $latestLine
