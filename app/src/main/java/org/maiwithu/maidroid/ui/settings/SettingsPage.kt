@@ -596,6 +596,7 @@ private fun SettingsNavigationPane(
     }
     val onTelemetryChange: (Boolean) -> Unit = { enabled ->
         settings.telemetryEnabled = enabled
+        if (!enabled) remoteOps.discardPendingReports()
         telemetryEnabled = enabled
         if (enabled && settings.authorizationAccepted) {
             remoteOps.reportOnlineHeartbeat(force = true)

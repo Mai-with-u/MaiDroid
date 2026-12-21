@@ -29,6 +29,18 @@ class AutoErrorExtractorTest {
         }
     }
 
+    @Test fun longPackageOutputPreservesRootCauseAndFinalSummary() {
+        val progress = (1..600).joinToString("\n") { "Unpacking $it " + "x".repeat(360) }
+        val failure = org.maiwithu.maidroid.diagnostics.failureOf(FailureStep.SnowLumaInstall,
+            "安装失败", "dpkg: error processing archive example.deb\nbad archive\n$progress\ninstall failed")
+        val draft = AutoErrorExtractor.buildInstallDraft(failure.step, failure.cause, failure.message,
+            failure.evidence, true, testRedactor())
+        assertEquals(FailureCause.DpkgFailed, failure.cause)
+        assertTrue(draft.contextText.length <= 10000)
+        assertTrue("bad archive" in draft.contextText)
+        assertTrue("install failed" in draft.contextText)
+    }
+
     @Test fun localConfigurationOnlyCountsAsTelemetry() {
         for ((step, reason) in listOf(
             FailureStep.UpdatePrecheck to "MaiBot 目录缺少 Git 信息，请恢复官方安装",

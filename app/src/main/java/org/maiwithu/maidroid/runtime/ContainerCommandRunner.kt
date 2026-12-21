@@ -1,6 +1,7 @@
 package org.maiwithu.maidroid.runtime
 
 import org.maiwithu.maidroid.terminal.useBoundedLines
+import org.maiwithu.maidroid.diagnostics.commandEvidence
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -115,7 +116,13 @@ internal class ContainerCommandRunner(
                 lines.forEach { rawLine ->
                     val line = rawLine.trimEnd('\r')
                     // 只留诊断所需的尾部，防止安装命令持续输出撑满堆。
-                    if (output.length > 1024 * 1024) output.delete(0, output.length - 512 * 1024)
+                    if (output.length > 1024 * 1024) {
+                        val cut = output.indexOf("\n", output.length - 512 * 1024) + 1
+                        if (cut > 0) {
+                            val evidence = commandEvidence(output.substring(0, cut)).joinToString("\n")
+                            output.replace(0, cut, "$evidence\n")
+                        }
+                    }
                     output.appendLine(line)
                     onLine(line)
                 }

@@ -30,5 +30,5 @@ internal fun commandEvidence(output: String): List<String> {
         if (tail.size == 38) tail.removeFirst()
         tail.addLast(line)
     }
-    return markers + (first + tail).distinct()
+    return markers + (first + tail).distinct().filterNot { it in markers }
 }

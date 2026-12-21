@@ -249,7 +249,8 @@ internal class AppDependencies(context: Context) {
             runtimePaths,
             crashRecorder,
             mirrorManager,
-            powerTelemetry
+            powerTelemetry,
+            networkMonitor
         ) { diagnostics }
     }
 }

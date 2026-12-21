@@ -43,6 +43,7 @@ internal const val AUTO_FIX_LOG_PREFIX = "[自动修复]"
  * 某些程序（如 proot loader）在出错时会零输出直接退出，把非空的 message 补进匹配文本里才能命中规则。
  */
 internal fun failureOf(step: FailureStep, message: String, output: String = message): Failure {
+    val evidence = commandEvidence(output)
     val diagnosticText = when {
         output.isBlank() -> message
         message.isNotBlank() && !output.contains(message) -> "$output\n$message"
@@ -51,9 +52,10 @@ internal fun failureOf(step: FailureStep, message: String, output: String = mess
     return Failure(
         step = step,
         message = message,
-        cause = diagnoseFailureCause(diagnosticText),
+        cause = diagnoseFailureCause(diagnosticText.substringAfterLast(AUTO_FIX_LOG_PREFIX))
+            ?: diagnoseFailureCause(evidence.joinToString("\n").substringAfterLast(AUTO_FIX_LOG_PREFIX)),
         remoteHint = diagnoseRemoteFailureHint(step.code, diagnosticText),
-        evidence = commandEvidence(output)
+        evidence = evidence
     )
 }
 
@@ -172,7 +174,7 @@ internal enum class FailureCause(
         isNetwork = true
     ),
     ReleaseInvalid("APP-RELEASE", "发布信息无效", "请更换镜像或稍后再试，若持续出现请反馈。"),
-    RateLimited("NET-429", "下载源限流", "已降低并发，请稍后重试或切换镜像。", isNetwork = true),
+    RateLimited("NET-429", "下载源限流", "请稍后重试或切换镜像。", isNetwork = true),
     UvCopy("UV-COPY", "依赖缓存复制失败", "已尝试独立缓存，请检查存储空间并重试。"),
     UvPermission("UV-PERM", "依赖缓存无法写入", "请检查容器目录权限，再重试安装。"),
     HttpError(

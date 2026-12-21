@@ -126,7 +126,7 @@ git 默认不检测传输停滞，镜像连上后卡住会一直等。两个函�
 
 #### 软件源镜像（APT 与 PyPI）
 
-- `AptMirrors` 提供清华、中科大、阿里云镜像和 Debian 官方源（均用 http，rootfs 刚解包时还没有 CA 证书，软件包本身有 apt 签名校验）。OOBE 写入当前优先源；`maidroid_apt_install` 更新索引、安装软件包，下载失败（连不上、超时、`Hash Sum mismatch`、镜像正在同步）就按顺序换下一个源、清掉旧索引重来，终端里打一行 `[自动修复]`。换成功的源留在 `sources.list` 里，之后的 apt（例如容器 SSH 装 sshd）都用它。空间满、手机时间不对（`is not valid yet`）时换源也一样失败，不换，直接报错。
+- `AptMirrors` 提供清华、中科大、阿里云镜像和 Debian 官方源（均用 http，rootfs 刚解包时还没有 CA 证书，软件包本身有 apt 签名校验）。OOBE 写入当前优先源；`maidroid_apt_install` 更新索引、安装软件包，下载失败（连不上、超时、`Hash Sum mismatch`、镜像正在同步）就按顺序换源并重新验证索引，保留已下载的软件包和断点，终端里打一行 `[自动修复]`。换成功的源留在 `sources.list` 里，之后的 apt（例如容器 SSH 装 sshd）都用它。空间满、手机时间不对（`is not valid yet`）时换源也一样失败，不换，直接报错。
 - `PyPiMirrors` 提供阿里云、腾讯云、中科大与 PyPI 官方源，由 `MirrorManager` 统一测速并在 `uv sync` 下载失败时按顺序自动轮换。
 
 ### 容器 DNS
@@ -218,10 +218,10 @@ OOBE 用浅克隆，`origin` 可能是早已失效的镜像地址，所以更新
 - **本地交互终端**（`terminal/ContainerShellManager` + `ProotCommand.interactiveShell`）：主页打开终端页后向右滑动或切换顶栏「输出 | 终端」，无需开 sshd 即可直接在手机上经 Termux 终端引擎操作容器内交互式 bash；会话懒启动并在转屏与重进时保活，安全退出时统一关闭。
 - **容器 SSH**（`ssh/`）：设置页可以在容器里开 sshd，方便用电脑连进去排查：
 
-1. **配置**（`ContainerSshScripts.configure`）：修复 dpkg 半装状态 -> 没有 sshd 就 apt 装 openssh-server（失败会尝试修 dpkg 再装一次）-> 补齐 sshd 用户和目录 -> 改写 sshd_config 的端口、允许 root 密码登录 -> 设置 root 密码 -> 生成主机密钥并自检配置。
+1. **配置**（`ContainerSshScripts.configure`）：检查 sshd 文件和 dpkg 安装状态 -> 未就绪时先执行 `dpkg --configure -a`，再按需安装 openssh-server-> 补齐 sshd 用户和目录 -> 改写 sshd_config 的端口、允许 root 密码登录 -> 设置 root 密码 -> 生成主机密钥并自检配置。
 2. **清理**残留 sshd -> **前台运行** `sshd -D -e -p <端口>`。
 
-端口和密码存在 `AppSettings`，sshd 的生命周期由前台服务托管。
+端口和密码存在 `AppSettings`，sshd 的生命周期由前台服务托管。意外退出码 137 会在 5 秒和 30 秒后各尝试一次，低电量时暂停重试。用户停服、修改配置或退出会取消旧重试。进程重新存活 30 秒后计为自愈，连续运行 10 分钟后重置重试次数。
 
 ## 常见问题定位
 

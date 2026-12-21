@@ -27,7 +27,7 @@ internal data class AutoErrorDraft(
 /**
  * 自动报错准入分类、隐私清洗与聚合指纹生成器：
  * 1. App 闪退 / ANR：只留头信息与 Java/Kotlin 异常栈，遇到“闪退前的终端输出”标记立即截断丢弃；
- * 2. 安装 / 容器 / 更新 / 协议端阶段：过滤纯网络抖动等噪音后，提取脱敏尾部 50 行终端报错；
+ * 2. 安装 / 容器 / 更新 / 协议端阶段：过滤纯网络抖动等噪音后，提取本次任务的错误片段及末尾摘要；
  * 3. MaiBot 启动失败：仅通过严格白名单提取纯 Python Traceback 与启动异常行，绝不放行常规业务与聊天日志。
  */
 internal object AutoErrorExtractor {
@@ -316,7 +316,10 @@ internal object AutoErrorExtractor {
             .takeLast(MAX_INSTALL_TAIL_LINES)
 
         val contextText = if (filtered.isNotEmpty()) {
-            trimTailToChars(redactor.redact(filtered.joinToString("\n")), MAX_CONTEXT_CHARS)
+            val text = redactor.redact(filtered.joinToString("\n"))
+            // 首个 dpkg 报错和最终状态同样重要，长日志从中间截断。
+            if (text.length <= MAX_CONTEXT_CHARS) text else
+                text.take(4000) + "\n…\n" + text.takeLast(MAX_CONTEXT_CHARS - 4003)
         } else {
             redactedMessage
         }

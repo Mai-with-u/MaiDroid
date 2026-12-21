@@ -39,6 +39,7 @@ import org.maiwithu.maidroid.platform.qq.QqClientChoice
 import org.maiwithu.maidroid.runtime.MirrorCategory
 import org.maiwithu.maidroid.runtime.MirrorManager
 import org.maiwithu.maidroid.runtime.NetworkStatus
+import org.maiwithu.maidroid.runtime.NetworkMonitor
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.writeTextAtomically
 import org.maiwithu.maidroid.settings.AppSettings
@@ -63,6 +64,7 @@ internal class RemoteOpsManager(
     private val crashRecorder: CrashRecorder,
     private val mirrors: MirrorManager,
     private val powerTelemetry: PowerTelemetryTracker? = null,
+    private val network: NetworkMonitor,
     private val diagnosticsProvider: () -> DiagnosticsManager
 ) {
     companion object {
@@ -103,6 +105,8 @@ internal class RemoteOpsManager(
         preferFirstMirror = { mirrors.isManualSelection(MirrorCategory.GitHub) }
     )
     private val cacheFile = File(appContext.filesDir, "remote/manifest.json")
+    private val reportBuild = "${BuildConfig.BUILD_TYPE}/${BuildConfig.VERSION_CODE}/${BuildConfig.VERSION_NAME}"
+    private val pending = PendingReports(File(appContext.noBackupFilesDir, "pending-ops"))
     private val telemetryJson = Json { encodeDefaults = false }
 
     private var currentManifest: RemoteManifest = RemoteManifest()
@@ -178,6 +182,15 @@ internal class RemoteOpsManager(
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             TerminalLog.failures.collect { reportFailure(it) }
+        }
+        scope.launch(Dispatchers.IO) {
+            network.connected.collect { online ->
+                if (!settings.telemetryEnabled) discardPendingReports()
+                else if (online) {
+                    flushPending()
+                    reportPendingCrashIfNeeded()
+                }
+            }
         }
     }
 
@@ -291,6 +304,7 @@ internal class RemoteOpsManager(
                     settings.lastOnlineHeartbeatSeconds = nowSec
                     settings.lastTelemetryReportedVersionCode = BuildConfig.VERSION_CODE
                     settings.lastTelemetryReportedVersionName = BuildConfig.VERSION_NAME
+                    flushPending()
                 }
             }
         }
@@ -324,9 +338,13 @@ internal class RemoteOpsManager(
     // 仅发送枚举。恢复环境的事件指校验并切换完成，WebUI 是否启动另看运行状态。
     fun reportRecovery(method: String) {
         if (!settings.telemetryEnabled || method !in setOf("auto", "manual", "restore", "repair", "update", "rollback", "ssh", "apt", "appcheck", "git")) return
-        scope.launch {
-            val payload = buildTelemetryPayload(event = "recovery_$method")
-            if (settings.telemetryEnabled) client.sendTelemetry(BuildConfig.REMOTE_OPS_BASE_URL, telemetryJson.encodeToString(payload))
+        scope.launch(Dispatchers.IO) {
+            autoErrorMutex.withLock {
+                if (!settings.telemetryEnabled) return@withLock
+                val name = "recovery_$method"
+                val file = pending.putRecovery(name, reportBuild)
+                if (network.connected.value && sendRecovery(name)) file?.delete()
+            }
         }
     }
 
@@ -389,7 +407,7 @@ internal class RemoteOpsManager(
 
         scope.launch(Dispatchers.IO) {
             autoErrorMutex.withLock {
-                if (!settings.telemetryEnabled || !NetworkStatus.read(appContext).connected) return@withLock
+                if (!settings.telemetryEnabled) return@withLock
                 val diag = diagnosticsProvider()
                 val redactor = diag.createRedactor()
                 val draft = when (category) {
@@ -452,21 +470,69 @@ internal class RemoteOpsManager(
                 activeQqClient = activeQq,
                 availableStorageMb = lightMeta.availableStorageMb,
                 availableMemMb = lightMeta.availableMemMb,
-                lastExitReason = lightMeta.lastExitReason,
+                lastExitReason = lightMeta.lastExitReason?.substringBefore("：")?.take(60),
                 runtime = withContext(Dispatchers.IO) {
                     runtimeFacts(paths, evidence, settings.setupComplete)
                 }
             )
         )
-        val ok = client.sendErrorReport(
-            BuildConfig.REMOTE_OPS_BASE_URL,
-            telemetryJson.encodeToString(payload)
-        )
-        if (ok) {
-            settings.markAutoErrorFingerprintReported(draft.fingerprint, nowSec)
-            settings.recordAutoErrorSentToday(dayKey)
+        if (!settings.telemetryEnabled) return false
+        // HTTP 首次发送前即落盘。超长正文缩短后再编码，避免永久重试 413。
+        val json = telemetryJson.encodeToString(payload)
+        val bounded = if (json.toByteArray().size <= 23 * 1024) json else {
+            val excerpt = payload.contextText.take(1800) + "\n…\n" + payload.contextText.takeLast(1200)
+            telemetryJson.encodeToString(payload.copy(contextText = excerpt))
         }
-        return ok
+        val file = pending.put(draft.fingerprint, bounded)
+        if (!network.connected.value) return false
+        return deliver(draft.fingerprint, bounded, nowSec, dayKey).also { if (it) file?.delete() }
+    }
+
+    private suspend fun deliver(fingerprint: String, body: String, now: Long, day: String): Boolean {
+        if (!settings.telemetryEnabled || !client.sendErrorReport(BuildConfig.REMOTE_OPS_BASE_URL, body)) return false
+        settings.markAutoErrorFingerprintReported(fingerprint, now)
+        settings.recordAutoErrorSentToday(day)
+        return true
+    }
+
+    private suspend fun sendRecovery(event: String): Boolean {
+        val body = telemetryJson.encodeToString(buildTelemetryPayload(event = event))
+        return settings.telemetryEnabled && client.sendTelemetry(BuildConfig.REMOTE_OPS_BASE_URL, body)
+    }
+
+    fun discardPendingReports() {
+        scope.launch(Dispatchers.IO) { autoErrorMutex.withLock { pending.clear() } }
+    }
+
+    // 网络恢复、冷启动和心跳成功后重试。已确认、过期、跨版本和损坏的样本不重复送。
+    private fun flushPending() {
+        scope.launch(Dispatchers.IO) {
+            autoErrorMutex.withLock {
+                for (file in pending.entries()) {
+                    if (!settings.telemetryEnabled || !network.connected.value) break
+                    if (file.name.startsWith("recovery_")) {
+                        if (pending.matchesRecovery(file, reportBuild) && !sendRecovery(file.name)) break
+                        file.delete()
+                        continue
+                    }
+                    val now = Instant.now().epochSecond
+                    val day = AUTO_ERROR_DAY_FORMAT.format(LocalDate.now())
+                    val payload = runCatching { telemetryJson.decodeFromString<ErrorReportPayload>(file.readText()) }.getOrNull()
+                    if (payload == null || payload.fingerprint != file.name || payload.appVersion != BuildConfig.VERSION_NAME ||
+                        payload.versionCode != BuildConfig.VERSION_CODE || payload.buildType != BuildConfig.BUILD_TYPE ||
+                        payload.installId != settings.telemetryInstallId() ||
+                        settings.wasAutoErrorFingerprintReportedRecently(file.name, now, AUTO_ERROR_COOLDOWN_SEC)) {
+                        file.delete()
+                        continue
+                    }
+                    if (!settings.canSendAutoErrorToday(day, MAX_AUTO_ERRORS_PER_DAY)) continue
+                    val age = (now - file.lastModified() / 1000).coerceIn(0, 86400).toString()
+                    val extra = payload.extra.copy(runtime = payload.extra.runtime + ("queueAge" to age))
+                    if (!deliver(file.name, telemetryJson.encodeToString(payload.copy(extra = extra)), now, day)) break
+                    file.delete()
+                }
+            }
+        }
     }
 
     private suspend fun buildTelemetryPayload(
