@@ -105,7 +105,11 @@ internal fun MaiBotStartupResult.failure(recentOutput: String): Failure? {
         MaiBotStartupResult.NotStarted -> return Failure(FailureStep.MaiBotNotStarted, message)
         MaiBotStartupResult.TimedOut -> FailureStep.MaiBotTimeout
     }
-    return Failure(step, message, diagnoseFailureCause(recentOutput, among = MAIBOT_RUNTIME_CAUSES))
+    if ("socket.gaierror" in recentOutput && "sock.bind(" in recentOutput && "webui.py" in recentOutput) {
+        return Failure(step, "WebUI 监听地址无法解析，请检查 host/config.toml 的 webui.hosts 和 HTTP_HOST，手机本机可使用 127.0.0.1")
+    }
+    return Failure(step, message, diagnoseFailureCause(recentOutput, among = MAIBOT_RUNTIME_CAUSES),
+        evidence = recentOutput.lines().takeLast(120))
 }
 
 /**

@@ -55,6 +55,7 @@ internal fun HomeScreen(
     webUiOnline: Boolean,
     versionName: String,
     onWakeMai: (showToast: Boolean) -> Unit,
+    onPetSettingsOpened: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     maiBotStatus: MaiBotProcessStatus = MaiBotProcessStatus(),
     // 只在这次启动要自动升级 MaiBot（MaiDroid 刚更新过）时传入，唤醒页据此多显示一行升级进度
@@ -72,6 +73,15 @@ internal fun HomeScreen(
     var shellComposed by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableStateOf(HomeTab.WebUi) }
     var showTerminalOutput by rememberSaveable { mutableStateOf(false) }
+
+    // 助理发起的设置请求留到桌宠详情实际打开后消费，冷启动和返回已有任务共用此路径。
+    LaunchedEffect(onPetSettingsOpened != null) {
+        if (onPetSettingsOpened != null) {
+            selectedTab = HomeTab.Extensions
+            tabsVisible = true
+            showTerminalOutput = false
+        }
+    }
 
     LaunchedEffect(webUiOnline) {
         if (webUiOnline) shellComposed = true
@@ -93,6 +103,7 @@ internal fun HomeScreen(
     ) {
         if (shellComposed || tabsVisible) {
             HomeTabsShell(
+                onPetSettingsOpened = onPetSettingsOpened,
                 selectedTab = selectedTab,
                 webUiOnline = webUiOnline,
                 versionName = versionName,
@@ -140,6 +151,7 @@ internal fun HomeScreen(
  */
 @Composable
 private fun HomeTabsShell(
+    onPetSettingsOpened: (() -> Unit)?,
     selectedTab: HomeTab,
     webUiOnline: Boolean,
     versionName: String,
@@ -235,6 +247,7 @@ private fun HomeTabsShell(
                             )
 
                             HomeTab.Extensions -> ExtensionsPage(
+                                onPetSettingsOpened = onPetSettingsOpened,
                                 webUiOnline = webUiOnline,
                                 permissionState = permissionState,
                                 permissionActions = permissionActions,

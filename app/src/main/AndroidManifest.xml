@@ -19,6 +19,14 @@
     <!-- 悬浮窗：用于「扩展组件」中的本机悬浮桌宠在其他应用上层显示 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- 系统助理可见时使用系统语音识别和朗读服务。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
+
     <!-- 触觉反馈：底部导航栏与液态玻璃滑块跨越选项时触发短促震动（自适应线性马达与转子马达） -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -68,6 +76,23 @@
             android:theme="@style/Theme.MaiDroid"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 仅系统能绑定助理，电源键与手势由系统设置分派。 -->
+        <service
+            android:name=".pet.assistant.MaiAssistantService"
+            android:enabled="@bool/assistant_enabled"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/mai_assistant" />
+        </service>
+        <service
+            android:name=".pet.assistant.MaiAssistantSessionService"
+            android:enabled="@bool/assistant_enabled"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
         <!-- 悬浮桌宠探索记录全屏页 -->
         <activity

@@ -291,12 +291,9 @@ internal object SnowLumaScripts {
         # xdotool 往 QQ 窗口里点击，jq 用来从自定义仓库接口挑选 arm64 资产，中文字体让 QQ 窗口文字不显示成方块。
         maidroid_progress 0.10 "Install system packages"
         export DEBIAN_FRONTEND=noninteractive
-        if ! dpkg --configure -a; then
-            printf "[SnowLuma] dpkg --configure -a failed, apt-get -f install will try to repair\n"
-        fi
         maidroid_apt_write_network_conf
         if ! maidroid_apt_install xvfb xdotool procps curl ca-certificates tar jq fonts-wqy-zenhei; then
-            printf "装不上 SnowLuma 需要的系统软件包（%s），请检查网络后重试\n" "${'$'}{maidroid_apt_failed_step:-unknown}"
+            printf "装不上 SnowLuma 需要的系统软件包（%s），请查看具体错误后重试\n" "${'$'}{maidroid_apt_failed_step:-unknown}"
             exit 1
         fi
 
@@ -362,12 +359,25 @@ internal object SnowLumaScripts {
             fi
         fi
         [ -f $APP_DIR.tmp/node ] && chmod +x $APP_DIR.tmp/node 2>/dev/null || true
-        if [ ! -f $APP_DIR.tmp/index.mjs ] || [ ! -x $APP_DIR.tmp/node ]; then
-            printf "SnowLuma 发行包内容不完整，请重试\n"
+        if [ ! -s $APP_DIR.tmp/index.mjs ] || [ ! -s $APP_DIR.tmp/node ] || [ ! -x $APP_DIR.tmp/node ] ||
+           [ -L $APP_DIR.tmp/index.mjs ] || [ -L $APP_DIR.tmp/node ]; then
+            printf "SnowLuma 发行包内容不完整，请重新选择含 index.mjs 和 node 的 linux-arm64 完整包\n"
             exit 1
         fi
-        rm -rf $APP_DIR
-        mv $APP_DIR.tmp $APP_DIR
+        # 旧目录仍在时先落盘。两次改名中间被杀，下次进程初始化会把 previous 放回去。
+        [ ! -L $APP_DIR ] && [ ! -L $APP_DIR.previous ] || exit 1
+        if [ -d $APP_DIR.previous ] && [ ! -e $APP_DIR ]; then mv $APP_DIR.previous $APP_DIR; fi
+        sync
+        if [ -d $APP_DIR ]; then
+            rm -rf $APP_DIR.previous
+            mv $APP_DIR $APP_DIR.previous
+            sync
+        fi
+        if ! mv $APP_DIR.tmp $APP_DIR; then
+            if [ -d $APP_DIR.previous ]; then mv $APP_DIR.previous $APP_DIR; fi
+            exit 1
+        fi
+        sync
         rm -f $DOWNLOAD_DIR/snowluma.tar.gz
 
         # 全局 OneBot 配置：只开一个连本机的 WebSocket 服务端给 MaiBot，带上和 NapCat 一样的 token；
@@ -397,6 +407,7 @@ internal object SnowLumaScripts {
           "statusCommand": { "enabled": false }
         }
         EOF
+        sync
         mv -f $DATA_DIR/config/onebot.json.tmp $DATA_DIR/config/onebot.json
 
         maidroid_progress 0.88 "Record SnowLuma install state"
@@ -404,7 +415,9 @@ internal object SnowLumaScripts {
         installed_ver="${'$'}(jq -r '.version // empty' $APP_DIR/package.json 2>/dev/null | head -n 1)"
         [ -n "${'$'}installed_ver" ] || installed_ver=${shellQuote(VERSION)}
         printf "%s\n" "${'$'}installed_ver" > $READY_MARKER.tmp
+        sync
         mv -f $READY_MARKER.tmp $READY_MARKER
+        sync
         """.trimIndent()
 
     /**

@@ -22,6 +22,10 @@ internal object RuntimeAssets {
     const val PROOT_DEB = "runtime/proot_5.1.107.102_aarch64.deb"
     const val LIBANDROID_SHMEM_DEB = "runtime/libandroid-shmem_0.7_aarch64.deb"
     const val LIBTALLOC_DEB = "runtime/libtalloc_2.5.0_aarch64.deb"
+
+    // 解包会把文件修改时间变成当前时间，APT 据此发条件请求会误用制包时的旧索引。
+    fun isBundledAptList(name: String): Boolean =
+        name.removePrefix("./").startsWith("var/lib/apt/lists/")
 }
 
 /** 解包进行到哪一部分：OOBE 据此决定哪几张容器卡片显示为进行中。 */
@@ -178,6 +182,7 @@ internal class RuntimeAssetInstaller(
                 TarArchiveInputStream(xz).use { tar ->
                     while (true) {
                         val entry = tar.nextEntry ?: break
+                        if (!entry.isDirectory && RuntimeAssets.isBundledAptList(entry.name)) continue
                         extractTarEntry(targetRoot, entry, tar)
                     }
                 }

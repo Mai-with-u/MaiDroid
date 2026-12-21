@@ -37,10 +37,8 @@ import org.maiwithu.maidroid.diagnostics.backgroundScope
 import org.maiwithu.maidroid.maibot.MaiBotStartup
 import org.maiwithu.maidroid.maibot.MaiBotStartupResult
 import org.maiwithu.maidroid.maibot.failure
-import org.maiwithu.maidroid.maibot.maiBotRecentRunOutput
 import org.maiwithu.maidroid.maibot.shouldReportBackgroundMaiBotCrash
 import org.maiwithu.maidroid.runtime.ContainerDns
-import org.maiwithu.maidroid.terminal.AnsiText
 import org.maiwithu.maidroid.terminal.TerminalLog
 import java.util.TimeZone
 
@@ -302,7 +300,7 @@ class MaiBotRuntimeService : Service() {
                 if (blocked != null && blocked != lastReportedBlockedReason) {
                     lastReportedBlockedReason = blocked
                     MaiBotStartupResult.Blocked(blocked).failure("")?.let { failure ->
-                        appDependencies.remoteOps.reportMaiBotStartupFailure(failure)
+                        appDependencies.remoteOps.reportFailure(failure)
                     }
                 } else if (blocked == null) {
                     lastReportedBlockedReason = null
@@ -311,9 +309,9 @@ class MaiBotRuntimeService : Service() {
                     lastReportedConsecutiveExits = 0
                 } else if (shouldReportBackgroundMaiBotCrash(status.consecutiveExits, lastReportedConsecutiveExits)) {
                     lastReportedConsecutiveExits = status.consecutiveExits
-                    val recentOut = maiBotRecentRunOutput(TerminalLog.logs.value.map(AnsiText::plain))
+                    val recentOut = maiBotProcess.recentOutput()
                     MaiBotStartupResult.Crashed(status.consecutiveExits, status.lastExitCode).failure(recentOut)?.let { failure ->
-                        appDependencies.remoteOps.reportMaiBotStartupFailure(failure)
+                        appDependencies.remoteOps.reportFailure(failure)
                     }
                 }
             }
@@ -355,6 +353,7 @@ class MaiBotRuntimeService : Service() {
         runtimeRequested = true
         promoteToForeground(buildNotification())
 
+        containerSsh.setBatteryPaused(lowBatteryPaused)
         containerSsh.syncWithSettings()
         if (intent?.action == ACTION_SYNC_CONTAINER_SSH) {
             return START_STICKY
@@ -363,6 +362,7 @@ class MaiBotRuntimeService : Service() {
         // 拉起之前先按现在的网络写好容器的 DNS：首次引导时的网络可能早就换了，文件也可能被断电写空了
         serviceScope.launch { refreshContainerDns() }
 
+        if (appDependencies.maiBotUpdater.resumeIfPending()) return START_STICKY
         napCatProcess.start()
         snowLumaProcess.start()
         if (intent?.action == ACTION_RESTART_RUNTIME) {
@@ -475,6 +475,7 @@ class MaiBotRuntimeService : Service() {
         val pause = LowBatteryPolicy.shouldPause(lowBatteryPaused, percent, pluggedIn)
         if (pause == lowBatteryPaused) return
         lowBatteryPaused = pause
+        containerSsh.setBatteryPaused(pause)
         if (pause) pauseForLowBattery(percent) else resumeAfterLowBattery(pluggedIn, percent)
     }
 

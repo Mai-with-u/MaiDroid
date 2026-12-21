@@ -17,6 +17,7 @@ import org.maiwithu.maidroid.diagnostics.logLatestProcessExitSummary
 import org.maiwithu.maidroid.maibot.MaiBotConsoleLogRotator
 import org.maiwithu.maidroid.maibot.MaiBotProcessSupervisor
 import org.maiwithu.maidroid.maibot.update.MaiBotUpdateManager
+import org.maiwithu.maidroid.maibot.update.recoverLegacySwap
 import org.maiwithu.maidroid.oobe.OobeSetupManager
 import org.maiwithu.maidroid.permission.hasExternalStoragePermission
 import org.maiwithu.maidroid.pet.DesktopPetManager
@@ -81,8 +82,25 @@ internal class AppDependencies(context: Context) {
 
     // ── 容器运行时：路径、就绪检查、命令执行与全链路镜像源测速 ───────────
     val runtimePaths = RuntimePaths.from(appContext)
+    init {
+        // 开机广播也能先于界面启动麦麦，必须在任何入口使用安装目录前收尾。
+        runCatching { org.maiwithu.maidroid.platform.snowluma.SnowLumaFiles(runtimePaths).recoverSwap() }
+            .onFailure { TerminalLog.append("[SnowLuma] 恢复安装目录失败：${it.message}") }
+        runCatching { recoverLegacySwap(runtimePaths.rootfsDir) }
+            .onFailure { TerminalLog.append("[官方恢复] 目录切换未完成，原文件已保留：${it.message}") }
+        runCatching {
+            val root = runtimePaths.maiBotDir
+            val instances = java.io.File(root, "bots").listFiles().orEmpty()
+            for (dir in listOf(root) + instances) {
+                val plugins = java.io.File(dir, "plugins")
+                if (!java.nio.file.Files.isSymbolicLink(dir.toPath()) &&
+                    !java.nio.file.Files.isSymbolicLink(plugins.toPath())
+                ) org.maiwithu.maidroid.platform.qq.recoverAdapterSwap(plugins)
+            }
+        }.onFailure { TerminalLog.append("[QQ] 恢复适配器失败：${it.message}") }
+    }
     val runtimeReadiness = RuntimeReadiness(runtimePaths)
-    val commandRunner = ContainerCommandRunner(runtimePaths) {
+    val commandRunner = ContainerCommandRunner(runtimePaths, { remoteOps.reportRecovery(it) }) {
         hasExternalStoragePermission(appContext)
     }
     val mirrorManager: MirrorManager by lazy { MirrorManager(settings, runtimePaths.rootfsDir) }
@@ -94,10 +112,10 @@ internal class AppDependencies(context: Context) {
     }
     val maiBotProcess: MaiBotProcessSupervisor by lazy {
         maiBotConsoleLogRotator // 先保证控制台日志轮转跑起来
-        MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner)
+        MaiBotProcessSupervisor(runtimePaths, runtimeReadiness, commandRunner, mirrorManager, networkMonitor)
     }
     val containerSsh: ContainerSshManager by lazy {
-        ContainerSshManager(settings, runtimeReadiness, commandRunner, mirrorManager)
+        ContainerSshManager(settings, runtimeReadiness, commandRunner, mirrorManager) { remoteOps.reportRecovery(it) }
     }
     // 本机交互式容器终端会话（懒启动，跨打开/关闭与转屏保活，安全退出时统一关闭）
     val containerShell: ContainerShellManager by lazy {
@@ -137,7 +155,9 @@ internal class AppDependencies(context: Context) {
         QqOfficialPlatformManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager)
     }
     val maiBotUpdater: MaiBotUpdateManager by lazy {
-        MaiBotUpdateManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager)
+        MaiBotUpdateManager(appContext, runtimePaths, runtimeReadiness, commandRunner, maiBotProcess, mirrorManager, networkMonitor) {
+            remoteOps.reportRecovery(it)
+        }
     }
     // “反馈问题”：收集版本、设备、容器和进程状态，打码后生成诊断包；只读文件，不创建平台管理器。
     val diagnostics: DiagnosticsManager by lazy {
@@ -212,7 +232,7 @@ internal class AppDependencies(context: Context) {
             maiBotProcess,
             networkMonitor,
             mirrorManager
-        )
+        ) { remoteOps.reportRecovery(it) }
     }
 
     // ── MaiDroid 应用本体的在线更新与远程公告诊断（与容器无关） ────────────────
@@ -220,7 +240,7 @@ internal class AppDependencies(context: Context) {
         PowerTelemetryTracker(appContext, settings)
     }
     val appUpdater: AppUpdateManager by lazy {
-        AppUpdateManager(appContext, BuildConfig.VERSION_NAME, BuildConfig.APP_UPDATE_API_URL, mirrorManager)
+        AppUpdateManager(appContext, BuildConfig.VERSION_NAME, BuildConfig.APP_UPDATE_API_URL, mirrorManager, networkMonitor) { remoteOps.reportRecovery(it) }
     }
     val remoteOps: RemoteOpsManager by lazy {
         RemoteOpsManager(
@@ -229,7 +249,8 @@ internal class AppDependencies(context: Context) {
             runtimePaths,
             crashRecorder,
             mirrorManager,
-            powerTelemetry
+            powerTelemetry,
+            networkMonitor
         ) { diagnostics }
     }
 }

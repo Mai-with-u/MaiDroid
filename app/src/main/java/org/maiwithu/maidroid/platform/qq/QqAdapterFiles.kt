@@ -17,6 +17,7 @@ import java.io.File
  */
 internal class QqAdapterFiles(private val paths: RuntimePaths) {
     /** 第一次安装 QQ 协议端时生成的 OneBot 访问 token，重装、换协议端都沿用；宿主侧写适配器配置时从这里读。 */
+    val maiBotFilesMutex get() = paths.maiBotFilesMutex
     val oneBotTokenFile: File = File(paths.rootfsDir, QqOneBot.TOKEN_PATH.removePrefix("/"))
 
     /** MaiBot 的 pyproject.toml，读主程序版本判断能不能装 SnowLuma 适配器。 */

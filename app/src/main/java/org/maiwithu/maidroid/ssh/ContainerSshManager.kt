@@ -1,5 +1,6 @@
 package org.maiwithu.maidroid.ssh
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -7,6 +8,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
+import org.maiwithu.maidroid.runtime.countOwnChildProcesses
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,7 +60,8 @@ internal class ContainerSshManager(
     private val settings: AppSettings,
     private val readiness: RuntimeReadiness,
     private val commandRunner: ContainerCommandRunner,
-    private val mirrors: MirrorManager
+    private val mirrors: MirrorManager,
+    private val onRecovery: (String) -> Unit
 ) {
     private companion object {
         const val STOP_JOIN_TIMEOUT_MS = 5_000L
@@ -72,6 +77,20 @@ internal class ContainerSshManager(
     private var intentionallyStopped = false
     // 每次停止、重启或退出递增代数，让仍在跑 configure 的旧轮次感知取消后自动收手，不再起过期 sshd。
     private var configGeneration = 0L
+    private val retry = SshRecovery()
+    private val batteryPaused = MutableStateFlow(false)
+    private var pendingRetry: Job? = null
+
+    // 低电量时保留已经建立的会话，只暂停意外退出后的自动重启。
+    fun setBatteryPaused(paused: Boolean) {
+        batteryPaused.value = paused
+    }
+
+    private fun resetRecovery() {
+        pendingRetry?.cancel()
+        pendingRetry = null
+        retry.reset()
+    }
 
     // 安全退出开始后永久拦下启动请求；退出完成时整个应用进程都会结束，不需要复位。和上面几个字段一样只在主线程读写。
     private var shuttingDown = false
@@ -101,6 +120,7 @@ internal class ContainerSshManager(
         settings.containerSshEnabled = enabled
         _state.update { readState(if (enabled) it.phase else ContainerSshPhase.Idle) }
         if (enabled) {
+            resetRecovery()
             intentionallyStopped = false
             syncWithSettings()
         } else {
@@ -117,11 +137,12 @@ internal class ContainerSshManager(
     }
 
     fun start() {
-        if (shuttingDown) return
+        if (shuttingDown || pendingRetry?.isActive == true) return
+        val generation = configGeneration
         // 不在锁外改动 intentionallyStopped，确保紧接在 restart/stop 之后的 sync 启动按队列安全进入 startLocked。
         scope.launch {
             lifecycleMutex.withLock {
-                if (!shuttingDown && settings.containerSshEnabled) {
+                if (!shuttingDown && settings.containerSshEnabled && generation == configGeneration) {
                     intentionallyStopped = false
                     startLocked()
                 }
@@ -188,16 +209,23 @@ internal class ContainerSshManager(
         _state.update {
             readState(phase = ContainerSshPhase.Running, failure = null)
         }
-        monitorJob = scope.launch(Dispatchers.IO) { monitorProcess(currentProcess) }
+        monitorJob = scope.launch(Dispatchers.IO) { monitorProcess(currentProcess, startGen) }
+        if (retry.recovering) scope.launch {
+            // 进程刚创建时可能立即退出。存活一段时间后才计自愈。
+            delay(30_000)
+            if (process === currentProcess && currentProcess.isAlive && !isAborted(startGen) &&
+                retry.confirmRunning()) onRecovery("ssh")
+        }
     }
 
     private fun isAborted(startGen: Long): Boolean =
         shuttingDown || intentionallyStopped || !settings.containerSshEnabled || startGen != configGeneration
 
     // 在 IO 线程阻塞读取 sshd 输出与退出码，切回主线程时仅在仍持有同一进程引用时更新状态，防止旧轮次退出覆盖新态。
-    private suspend fun monitorProcess(currentProcess: Process) {
+    private suspend fun monitorProcess(currentProcess: Process, startGen: Long) {
+        val started = android.os.SystemClock.elapsedRealtime()
         try {
-            currentProcess.inputStream.bufferedReader().useLines { lines ->
+            currentProcess.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
                     val line = rawLine.trimEnd('\r')
                     if (line.isNotBlank()) {
@@ -206,27 +234,32 @@ internal class ContainerSshManager(
                 }
             }
             val exitCode = currentProcess.waitFor()
-            TerminalLog.append("[ContainerSSH] sshd exited with code: $exitCode")
+            val uptime = android.os.SystemClock.elapsedRealtime() - started
+            val children = runCatching { countOwnChildProcesses() }.getOrDefault(-1)
+            val facts = "[进程] seconds=${uptime / 1000} children=$children exit=$exitCode"
+            TerminalLog.append("[ContainerSSH] sshd exited with code: $exitCode $facts")
             withContext(Dispatchers.Main.immediate) {
                 if (process !== currentProcess) return@withContext
                 process = null
                 monitorJob = null
-                val nextPhase = if (intentionallyStopped || shuttingDown) {
-                    ContainerSshPhase.Idle
-                } else {
-                    ContainerSshPhase.Failed
+                if (isAborted(startGen)) {
+                    _state.update { readState(ContainerSshPhase.Idle, failure = null) }
+                    return@withContext
                 }
-                _state.update {
-                    readState(
-                        phase = nextPhase,
-                        failure = if (nextPhase == ContainerSshPhase.Failed) {
-                            Failure(FailureStep.SshStart, "sshd 意外退出，退出码 $exitCode").also { failure ->
-                                TerminalLog.append(failure.logLine())
-                            }
-                        } else {
-                            null
+                val wait = retry.waitMs(exitCode, uptime)
+                if (wait != null) {
+                    _state.update { readState(ContainerSshPhase.Starting, failure = null) }
+                    TerminalLog.append("[ContainerSSH] sshd 被终止，${wait / 1000} 秒后重试，低电量时等待恢复")
+                    pendingRetry = scope.launch {
+                        delay(wait)
+                        batteryPaused.first { !it }
+                        lifecycleMutex.withLock {
+                            pendingRetry = null
+                            if (!isAborted(startGen) && process == null) startLocked()
                         }
-                    )
+                    }
+                } else {
+                    fail(Failure(FailureStep.SshStart, "sshd 意外退出，退出码 $exitCode", evidence = listOf(facts)))
                 }
             }
         } catch (e: Exception) {
@@ -245,6 +278,7 @@ internal class ContainerSshManager(
     fun stop() {
         intentionallyStopped = true
         configGeneration++
+        resetRecovery()
         scope.launch {
             lifecycleMutex.withLock {
                 stopLocked()
@@ -261,6 +295,7 @@ internal class ContainerSshManager(
         shuttingDown = true
         intentionallyStopped = true
         configGeneration++
+        resetRecovery()
         lifecycleMutex.withLock {
             val wasRunning = process?.isAlive == true || monitorJob?.isActive == true
             stopLocked()
@@ -273,6 +308,7 @@ internal class ContainerSshManager(
         if (shuttingDown) return
         intentionallyStopped = true
         configGeneration++
+        resetRecovery()
         scope.launch {
             lifecycleMutex.withLock {
                 stopLocked()
@@ -308,8 +344,9 @@ internal class ContainerSshManager(
         }
 
     private fun fail(failure: Failure) {
+        resetRecovery()
         TerminalLog.append("[ContainerSSH] failed: ${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
         _state.update {
             readState(
                 phase = ContainerSshPhase.Failed,
@@ -329,4 +366,26 @@ internal class ContainerSshManager(
             phase = phase,
             failure = failure
         )
+}
+
+// 重试预算与恢复确认分开，避免反复存活几十秒的进程不停重启。
+internal class SshRecovery {
+    private var attempts = 0
+    var recovering = false
+        private set
+
+    fun reset() {
+        attempts = 0
+        recovering = false
+    }
+
+    fun waitMs(exitCode: Int, uptimeMs: Long): Long? {
+        if (exitCode != 137) return null
+        if (uptimeMs >= 600_000) reset()
+        if (attempts >= 2) return null
+        recovering = true
+        return if (attempts++ == 0) 5_000L else 30_000L
+    }
+
+    fun confirmRunning(): Boolean = recovering.also { recovering = false }
 }

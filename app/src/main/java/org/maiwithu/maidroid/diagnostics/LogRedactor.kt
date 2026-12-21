@@ -31,6 +31,7 @@ internal class LogRedactor(secrets: List<Secret>) {
                 result.replace(secret.value, "<已隐藏:${secret.label}>")
             }
         }
+        result = Regex("""(?i)(https?://)[^/\s@]+@""").replace(result, "$1<已隐藏>@")
         result = API_KEY.replace(result, "sk-<已隐藏>")
         result = BEARER.replace(result) { "${it.groupValues[1]}<已隐藏>" }
         // QQ 扫码授权链接与字符画二维码先于 URL 参数规则整段替换，避免凭证参数碎片外泄或只换一半。
@@ -57,11 +58,11 @@ internal class LogRedactor(secrets: List<Secret>) {
         val QR_ASCII_ART_BLOCK = Regex("""(?m)(?:^(?:\[[^\]]+]\s*)?[█▄▀ ]*[▄▀][█▄▀ ]{7,}\r?\n?)+""")
         // 值以 < 开头的是已经换好的占位符（或 MaiDroid 自己打的 <redacted>），不再动；
         // 覆盖 1.4.x WebUI 启动日志里的 #ticket=... 一次性票据，并在括号处收尾免得吞掉后面的中文说明。
-        val URL_SECRET_PARAM = Regex("""(?i)([?&#](?:token|access_token|ticket|key|secret|password)=)(?!<)[^&\s#"'()（）]+""")
+        val URL_SECRET_PARAM = Regex("""(?i)([?&#](?:token|access_token|ticket|session|session_id|key|secret|password)=)(?!<)[^&\s#"'()（）]+""")
 
         // “WebUI access token: abc123”“WebUI 临时登录密码：abc123”“api_key = "xxx"” 这类键值，值至少 6 个字符才算
         val KEY_VALUE_SECRET = Regex(
-            """(?i)((?:api[_-]?key|access[_-]?token|app[_-]?secret|secret|password|token|临时登录密码)["']?\s*[:=：]\s*["']?)""" +
+            """(?i)((?:api[_-]?key|access[_-]?token|app[_-]?secret|session(?:[_-]?id)?|secret|password|token|临时登录密码)["']?\s*[:=：]\s*["']?)""" +
                 """(?!<已隐藏)[^\s"',}&]{6,}"""
         )
 

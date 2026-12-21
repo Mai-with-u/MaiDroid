@@ -26,23 +26,23 @@ import org.maiwithu.maidroid.BuildConfig
 import org.maiwithu.maidroid.MainActivity
 import org.maiwithu.maidroid.R
 import org.maiwithu.maidroid.diagnostics.CrashRecorder
+import org.maiwithu.maidroid.diagnostics.anrFrames
 import org.maiwithu.maidroid.diagnostics.DiagnosticsManager
 import org.maiwithu.maidroid.diagnostics.Failure
 import org.maiwithu.maidroid.diagnostics.FailureCause
 import org.maiwithu.maidroid.diagnostics.FailureStep
 import org.maiwithu.maidroid.diagnostics.backgroundScope
 import org.maiwithu.maidroid.diagnostics.latestExitReasonText
-import org.maiwithu.maidroid.diagnostics.parseFailureLogLine
 import org.maiwithu.maidroid.diagnostics.updateRemoteFailureHints
 import org.maiwithu.maidroid.maibot.maiBotRecentRunOutput
 import org.maiwithu.maidroid.platform.qq.QqClientChoice
 import org.maiwithu.maidroid.runtime.MirrorCategory
 import org.maiwithu.maidroid.runtime.MirrorManager
 import org.maiwithu.maidroid.runtime.NetworkStatus
+import org.maiwithu.maidroid.runtime.NetworkMonitor
 import org.maiwithu.maidroid.runtime.RuntimePaths
 import org.maiwithu.maidroid.runtime.writeTextAtomically
 import org.maiwithu.maidroid.settings.AppSettings
-import org.maiwithu.maidroid.terminal.AnsiText
 import org.maiwithu.maidroid.terminal.TerminalLog
 import java.io.File
 import java.time.Instant
@@ -64,6 +64,7 @@ internal class RemoteOpsManager(
     private val crashRecorder: CrashRecorder,
     private val mirrors: MirrorManager,
     private val powerTelemetry: PowerTelemetryTracker? = null,
+    private val network: NetworkMonitor,
     private val diagnosticsProvider: () -> DiagnosticsManager
 ) {
     companion object {
@@ -104,6 +105,8 @@ internal class RemoteOpsManager(
         preferFirstMirror = { mirrors.isManualSelection(MirrorCategory.GitHub) }
     )
     private val cacheFile = File(appContext.filesDir, "remote/manifest.json")
+    private val reportBuild = "${BuildConfig.BUILD_TYPE}/${BuildConfig.VERSION_CODE}/${BuildConfig.VERSION_NAME}"
+    private val pending = PendingReports(File(appContext.noBackupFilesDir, "pending-ops"))
     private val telemetryJson = Json { encodeDefaults = false }
 
     private var currentManifest: RemoteManifest = RemoteManifest()
@@ -145,7 +148,8 @@ internal class RemoteOpsManager(
         val activeQqClient: String? = null,
         val availableStorageMb: Long? = null,
         val availableMemMb: Long? = null,
-        val lastExitReason: String? = null
+        val lastExitReason: String? = null,
+        val runtime: Map<String, String> = emptyMap()
     )
 
     @Serializable
@@ -176,14 +180,16 @@ internal class RemoteOpsManager(
                 applyManifest(restored, notifySystemBar = false)
             }
         }
-        // 在 Application 启动即无条件挂上终端失败监听，确保即使失败没有留在 UI 上也能捕获安装与更新现场
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            TerminalLog.lines.collect { line ->
-                val (code, message) = parseFailureLogLine(line) ?: return@collect
-                reportFailure(code)
-                val (step, cause) = AutoErrorExtractor.parseFailureCode(code) ?: return@collect
-                val snapshotLines = TerminalLog.logs.value.map(AnsiText::plain)
-                scheduleAutoErrorReport(step, cause, message, snapshotLines)
+            TerminalLog.failures.collect { reportFailure(it) }
+        }
+        scope.launch(Dispatchers.IO) {
+            network.connected.collect { online ->
+                if (!settings.telemetryEnabled) discardPendingReports()
+                else if (online) {
+                    flushPending()
+                    reportPendingCrashIfNeeded()
+                }
             }
         }
     }
@@ -298,6 +304,7 @@ internal class RemoteOpsManager(
                     settings.lastOnlineHeartbeatSeconds = nowSec
                     settings.lastTelemetryReportedVersionCode = BuildConfig.VERSION_CODE
                     settings.lastTelemetryReportedVersionName = BuildConfig.VERSION_NAME
+                    flushPending()
                 }
             }
         }
@@ -328,6 +335,19 @@ internal class RemoteOpsManager(
         }
     }
 
+    // 仅发送枚举。恢复环境的事件指校验并切换完成，WebUI 是否启动另看运行状态。
+    fun reportRecovery(method: String) {
+        if (!settings.telemetryEnabled || method !in setOf("auto", "manual", "restore", "repair", "update", "rollback", "ssh", "apt", "appcheck", "git")) return
+        scope.launch(Dispatchers.IO) {
+            autoErrorMutex.withLock {
+                if (!settings.telemetryEnabled) return@withLock
+                val name = "recovery_$method"
+                val file = pending.putRecovery(name, reportBuild)
+                if (network.connected.value && sendRecovery(name)) file?.delete()
+            }
+        }
+    }
+
     fun reportFailure(errorCode: String) {
         if (!settings.telemetryEnabled || errorCode.isBlank()) return
         val now = SystemClock.elapsedRealtime()
@@ -343,15 +363,7 @@ internal class RemoteOpsManager(
     /** 失败提示卡片就绪时同时记错误码计数，并将高价值失败送入脱敏自动聚合上报队列。 */
     fun reportFailure(failure: Failure) {
         reportFailure(failure.code)
-        val snapshotLines = TerminalLog.logs.value.map(AnsiText::plain)
-        scheduleAutoErrorReport(failure.step, failure.cause, failure.message, snapshotLines)
-    }
-
-    /** 后台服务检测到 MaiBot 连续启动退出或受阻时自动调用，抓取纯 Python Traceback 上报。 */
-    fun reportMaiBotStartupFailure(failure: Failure) {
-        reportFailure(failure.code)
-        val snapshotLines = TerminalLog.logs.value.map(AnsiText::plain)
-        scheduleAutoErrorReport(failure.step, failure.cause, failure.message, snapshotLines)
+        scheduleAutoErrorReport(failure.step, failure.cause, failure.message, failure.evidence)
     }
 
     /** 冷启或后台服务拉起时补报尚未送达过的最新本地崩溃堆栈 / 原生崩溃记录。 */
@@ -370,8 +382,12 @@ internal class RemoteOpsManager(
                     return@withLock
                 }
                 val redactor = diagnosticsProvider().createRedactor()
-                val draft = AutoErrorExtractor.buildCrashDraft(record.summary, crashText, redactor)
-                if (sendAutoErrorLocked(draft)) {
+                val base = AutoErrorExtractor.buildCrashDraft(record.summary, crashText, redactor)
+                val frames = if (record.fromSystem) anrFrames(appContext, record.timeMillis) else emptyList()
+                val draft = if (frames.isEmpty()) base else base.copy(
+                    contextText = base.contextText + frames.joinToString("\n    at ", prefix = "\n主线程\n    at ")
+                )
+                if (sendAutoErrorLocked(draft, draft.contextText.lines().filter { it.startsWith("[heap] ") })) {
                     settings.lastAutoReportedCrashMillis = record.timeMillis
                 }
             }
@@ -391,7 +407,7 @@ internal class RemoteOpsManager(
 
         scope.launch(Dispatchers.IO) {
             autoErrorMutex.withLock {
-                if (!settings.telemetryEnabled || !NetworkStatus.read(appContext).connected) return@withLock
+                if (!settings.telemetryEnabled) return@withLock
                 val diag = diagnosticsProvider()
                 val redactor = diag.createRedactor()
                 val draft = when (category) {
@@ -405,25 +421,23 @@ internal class RemoteOpsManager(
                     )
                     AutoErrorCategory.MaiBotBoot -> {
                         val recentRunLines = maiBotRecentRunOutput(terminalPlainLines).lines()
-                        val hasTbInTerminal = recentRunLines.any { it.contains("Traceback (most recent call last):") }
-                        val fallbackTail = if (hasTbInTerminal) null else diag.readNewestMaiBotLogTail()
                         AutoErrorExtractor.buildMaiBotBootDraft(
                             step = step,
                             cause = cause,
                             message = message,
                             recentRunLines = recentRunLines,
-                            fallbackLogTail = fallbackTail,
+                            fallbackLogTail = null,
                             redactor = redactor
                         )
                     }
                     AutoErrorCategory.Crash -> return@withLock
                 }
-                sendAutoErrorLocked(draft)
+                sendAutoErrorLocked(draft, terminalPlainLines)
             }
         }
     }
 
-    private suspend fun sendAutoErrorLocked(draft: AutoErrorDraft): Boolean {
+    private suspend fun sendAutoErrorLocked(draft: AutoErrorDraft, evidence: List<String> = emptyList()): Boolean {
         val nowSec = Instant.now().epochSecond
         if (settings.wasAutoErrorFingerprintReportedRecently(draft.fingerprint, nowSec, AUTO_ERROR_COOLDOWN_SEC)) {
             return true
@@ -456,18 +470,69 @@ internal class RemoteOpsManager(
                 activeQqClient = activeQq,
                 availableStorageMb = lightMeta.availableStorageMb,
                 availableMemMb = lightMeta.availableMemMb,
-                lastExitReason = lightMeta.lastExitReason
+                lastExitReason = lightMeta.lastExitReason?.substringBefore("：")?.take(60),
+                runtime = withContext(Dispatchers.IO) {
+                    runtimeFacts(paths, evidence, settings.setupComplete)
+                }
             )
         )
-        val ok = client.sendErrorReport(
-            BuildConfig.REMOTE_OPS_BASE_URL,
-            telemetryJson.encodeToString(payload)
-        )
-        if (ok) {
-            settings.markAutoErrorFingerprintReported(draft.fingerprint, nowSec)
-            settings.recordAutoErrorSentToday(dayKey)
+        if (!settings.telemetryEnabled) return false
+        // HTTP 首次发送前即落盘。超长正文缩短后再编码，避免永久重试 413。
+        val json = telemetryJson.encodeToString(payload)
+        val bounded = if (json.toByteArray().size <= 23 * 1024) json else {
+            val excerpt = payload.contextText.take(1800) + "\n…\n" + payload.contextText.takeLast(1200)
+            telemetryJson.encodeToString(payload.copy(contextText = excerpt))
         }
-        return ok
+        val file = pending.put(draft.fingerprint, bounded)
+        if (!network.connected.value) return false
+        return deliver(draft.fingerprint, bounded, nowSec, dayKey).also { if (it) file?.delete() }
+    }
+
+    private suspend fun deliver(fingerprint: String, body: String, now: Long, day: String): Boolean {
+        if (!settings.telemetryEnabled || !client.sendErrorReport(BuildConfig.REMOTE_OPS_BASE_URL, body)) return false
+        settings.markAutoErrorFingerprintReported(fingerprint, now)
+        settings.recordAutoErrorSentToday(day)
+        return true
+    }
+
+    private suspend fun sendRecovery(event: String): Boolean {
+        val body = telemetryJson.encodeToString(buildTelemetryPayload(event = event))
+        return settings.telemetryEnabled && client.sendTelemetry(BuildConfig.REMOTE_OPS_BASE_URL, body)
+    }
+
+    fun discardPendingReports() {
+        scope.launch(Dispatchers.IO) { autoErrorMutex.withLock { pending.clear() } }
+    }
+
+    // 网络恢复、冷启动和心跳成功后重试。已确认、过期、跨版本和损坏的样本不重复送。
+    private fun flushPending() {
+        scope.launch(Dispatchers.IO) {
+            autoErrorMutex.withLock {
+                for (file in pending.entries()) {
+                    if (!settings.telemetryEnabled || !network.connected.value) break
+                    if (file.name.startsWith("recovery_")) {
+                        if (pending.matchesRecovery(file, reportBuild) && !sendRecovery(file.name)) break
+                        file.delete()
+                        continue
+                    }
+                    val now = Instant.now().epochSecond
+                    val day = AUTO_ERROR_DAY_FORMAT.format(LocalDate.now())
+                    val payload = runCatching { telemetryJson.decodeFromString<ErrorReportPayload>(file.readText()) }.getOrNull()
+                    if (payload == null || payload.fingerprint != file.name || payload.appVersion != BuildConfig.VERSION_NAME ||
+                        payload.versionCode != BuildConfig.VERSION_CODE || payload.buildType != BuildConfig.BUILD_TYPE ||
+                        payload.installId != settings.telemetryInstallId() ||
+                        settings.wasAutoErrorFingerprintReportedRecently(file.name, now, AUTO_ERROR_COOLDOWN_SEC)) {
+                        file.delete()
+                        continue
+                    }
+                    if (!settings.canSendAutoErrorToday(day, MAX_AUTO_ERRORS_PER_DAY)) continue
+                    val age = (now - file.lastModified() / 1000).coerceIn(0, 86400).toString()
+                    val extra = payload.extra.copy(runtime = payload.extra.runtime + ("queueAge" to age))
+                    if (!deliver(file.name, telemetryJson.encodeToString(payload.copy(extra = extra)), now, day)) break
+                    file.delete()
+                }
+            }
+        }
     }
 
     private suspend fun buildTelemetryPayload(

@@ -131,6 +131,20 @@ internal class DesktopPetBridge(
 
     fun generateHexId(): String = UUID.randomUUID().toString().replace("-", "")
 
+    /** 原生助理和桌宠页面共用同一条已认证连接、请求表及超时处理。 */
+    fun request(method: String, path: String, body: Any?, reply: (Any?, String?) -> Unit) {
+        if (!callbacks.isConnected()) {
+            reply(null, "桌宠未连接，请等待重连")
+            return
+        }
+        val id = generateHexId()
+        pendingRequests[id] = reply
+        mainHandler.postDelayed({
+            pendingRequests.remove(id)?.invoke(null, "请求超时，请刷新确认结果")
+        }, REQUEST_TIMEOUT_MS)
+        evalTransport("request", JSONArray().put(id).put(method).put(path).put(body ?: JSONObject.NULL))
+    }
+
     private fun buildAuthBootstrapScript(): String {
         val polyfill = readPetAndroidAsset("polyfill.js")
         val channel = readPetAndroidAsset("channel.js")
@@ -178,20 +192,7 @@ internal class DesktopPetBridge(
         runCatching {
             when (command) {
                 "request" -> {
-                    if (!callbacks.isConnected()) throw IllegalStateException("桌宠未连接，请等待重连")
-                    val id = generateHexId()
-                    pendingRequests[id] = reply
-                    mainHandler.postDelayed({
-                        pendingRequests.remove(id)?.invoke(null, "请求超时，请刷新确认结果")
-                    }, REQUEST_TIMEOUT_MS)
-                    evalTransport(
-                        "request",
-                        JSONArray()
-                            .put(id)
-                            .put(payload.getString("method"))
-                            .put(payload.getString("path"))
-                            .put(payload.opt("payload") ?: JSONObject.NULL)
-                    )
+                    request(payload.getString("method"), payload.getString("path"), payload.opt("payload"), reply)
                     return
                 }
 

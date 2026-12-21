@@ -310,6 +310,6 @@ internal class QqOfficialPlatformManager(
             )
         }
         TerminalLog.append("[QQ 官方机器人] 安装失败: ${failure.message}")
-        TerminalLog.append(failure.logLine())
+        TerminalLog.appendFailure(failure)
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import org.maiwithu.maidroid.permission.SystemPermissionController
@@ -31,6 +32,11 @@ import org.maiwithu.maidroid.webui.WebUiRuntime
  * 这里只处理 Activity 层面的事：常亮屏幕、沉浸式系统栏（横屏全屏）、权限回调注册、打开全屏 WebUI。
  */
 class MainActivity : ComponentActivity() {
+    internal companion object {
+        const val OPEN_PET_SETTINGS = "open_pet_settings"
+    }
+
+    private val pendingPetSettings = mutableStateOf(false)
     private val viewModel: MainViewModel by viewModels()
     private val permissions = SystemPermissionController(this)
 
@@ -75,6 +81,7 @@ class MainActivity : ComponentActivity() {
         )
         permissions.refresh()
         handleAnnouncementIntent(intent)
+        handlePetSettingsIntent(intent)
 
         // 使用带焦点防重入保护的根容器挂载界面，避免卸载仍聚焦的 TerminalView / GeckoView 时在 applyChanges 期间触发闪退。
         setFocusGuardedContent {
@@ -123,6 +130,7 @@ class MainActivity : ComponentActivity() {
                 // 把系统栏策略传给界面里的弹窗：弹窗是独立窗口，要对自己的窗口套用同一套显隐规则。
                 CompositionLocalProvider(LocalHideNavigationBar provides setupComplete) {
                     MaiDroidApp(
+                        onPetSettingsOpened = if (pendingPetSettings.value) ({ pendingPetSettings.value = false }) else null,
                         viewModel = viewModel,
                         permissions = permissions,
                         versionName = BuildConfig.VERSION_NAME,
@@ -140,6 +148,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAnnouncementIntent(intent)
+        handlePetSettingsIntent(intent)
+    }
+
+    private fun handlePetSettingsIntent(intent: Intent) {
+        if (!intent.getBooleanExtra(OPEN_PET_SETTINGS, false)) return
+        intent.removeExtra(OPEN_PET_SETTINGS)
+        pendingPetSettings.value = true
     }
 
     // 清单已接管 uiMode 变更：同步通知 GeckoRuntime，确保跟随系统切浅/深色时网页无需重建即刷新配色。

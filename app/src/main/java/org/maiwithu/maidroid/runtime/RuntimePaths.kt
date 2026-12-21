@@ -30,6 +30,9 @@ internal class RuntimePaths internal constructor(
     }
 
     // ── 容器根目录与 Termux bootstrap ─────────────────────────────────
+    // 应用内的 QQ 插件安装、配置写入与整目录切换不得并发，防止新数据写进刚归档的旧目录。
+    val maiBotFilesMutex = kotlinx.coroutines.sync.Mutex()
+
     val rootfsDir: File = File(appFilesDir, "debian")
     val stagingRootfsDir: File = File(appFilesDir, "debian.tmp")
     val termuxDir: File = File(appFilesDir, "termux")

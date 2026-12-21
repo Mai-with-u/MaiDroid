@@ -51,6 +51,7 @@ import org.maiwithu.maidroid.permission.PermissionState
 import org.maiwithu.maidroid.settings.AppThemeMode
 import org.maiwithu.maidroid.ssh.ContainerSshState
 import org.maiwithu.maidroid.ui.cleanup.StorageCleanupDialog
+import org.maiwithu.maidroid.ui.component.AdvancedAccessDialog
 import org.maiwithu.maidroid.ui.component.CollapsingGlassHeaderContainer
 import org.maiwithu.maidroid.ui.component.FlatFeatureIcons
 import org.maiwithu.maidroid.ui.component.HomeTwoPaneSpec
@@ -136,6 +137,7 @@ internal fun SettingsPage(
         installedPlatformCards(napCatState, snowLumaState, qqOfficialState).count { it.running }
     }
     var showSshDialog by rememberSaveable { mutableStateOf(false) }
+    var warnBeforeSsh by rememberSaveable { mutableStateOf(false) }
     // 安全退出的二次确认；转屏重建时保留，免得用户刚点开就没了
     var showSafeExitConfirm by rememberSaveable { mutableStateOf(false) }
     var showUpdateDialog by rememberSaveable { mutableStateOf(false) }
@@ -212,11 +214,10 @@ internal fun SettingsPage(
             if (enabled && !sshState.configured) {
                 Toast.makeText(context, "请先设置端口和 root 密码", Toast.LENGTH_SHORT).show()
                 openSshDialog()
+            } else if (enabled) {
+                warnBeforeSsh = true
             } else {
-                sshManager.setEnabled(enabled)
-                if (enabled) {
-                    requestContainerSshSync(context)
-                }
+                sshManager.setEnabled(false)
             }
         }
 
@@ -496,6 +497,18 @@ internal fun SettingsPage(
             )
         }
 
+        if (warnBeforeSsh) {
+            AdvancedAccessDialog(
+                action = "开启 SSH",
+                onDismiss = { warnBeforeSsh = false },
+                onConfirm = {
+                    warnBeforeSsh = false
+                    sshManager.setEnabled(true)
+                    requestContainerSshSync(context)
+                }
+            )
+        }
+
         if (showSshDialog) {
             ContainerSshConfigDialog(
                 portText = sshPortText,
@@ -583,6 +596,7 @@ private fun SettingsNavigationPane(
     }
     val onTelemetryChange: (Boolean) -> Unit = { enabled ->
         settings.telemetryEnabled = enabled
+        if (!enabled) remoteOps.discardPendingReports()
         telemetryEnabled = enabled
         if (enabled && settings.authorizationAccepted) {
             remoteOps.reportOnlineHeartbeat(force = true)

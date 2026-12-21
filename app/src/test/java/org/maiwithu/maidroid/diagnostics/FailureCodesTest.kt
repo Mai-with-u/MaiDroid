@@ -6,6 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FailureCodesTest {
+    @Test fun installerKeepsPackageFailureBeforeUnpackProgress() {
+        val output = "dpkg: error processing archive package.deb\nmissing shared object\n" +
+            "Unpacking another package\n".repeat(600) + "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+        val failure = failureOf(FailureStep.SnowLumaInstall, "安装失败", output)
+        assertEquals(FailureCause.DpkgFailed, failure.cause)
+        assertTrue("missing shared object" in failure.evidence)
+        assertTrue(failure.evidence.size <= 50)
+        assertEquals(FailureCause.AptVerifier, diagnoseFailureCause("Unknown error executing apt-key"))
+        assertEquals(FailureCause.ProcessKilled, diagnoseFailureCause("exit status 137"))
+    }
+
     @Test
     fun maiBotOwnPortCheckCountsAsPortBusy() {
         // MaiBot 先自己查端口，不再抛系统的 EADDRINUSE
@@ -63,6 +74,14 @@ class FailureCodesTest {
             )
         )
         assertEquals(
+            FailureCause.AptIndexExpired,
+            diagnoseFailureCause(
+                "Hit:2 http://deb.debian.org/debian bookworm-updates InRelease\n" +
+                    "E: Release file for http://deb.debian.org/debian/dists/bookworm-updates/InRelease " +
+                    "is expired (invalid since 162d 5h 25min 57s). Updates for this repository will not be applied."
+            )
+        )
+        assertEquals(
             FailureCause.AptMirrorSyncing,
             diagnoseFailureCause("E: Failed to fetch http://mirrors.tuna.tsinghua.edu.cn/debian/x.deb  Hash Sum mismatch")
         )
@@ -114,7 +133,8 @@ class FailureCodesTest {
 
     @Test
     fun killedOnlyMatchesWholeLine() {
-        assertEquals(FailureCause.OutOfMemory, diagnoseFailureCause("building...\nKilled\n"))
+        assertEquals(FailureCause.OutOfMemory, diagnoseFailureCause("Cannot allocate memory"))
+        assertEquals("PROC-KILLED", diagnoseFailureCause("building...\nKilled\n")?.code)
         assertNull(diagnoseFailureCause("[NapCat] process Killed by user request, restarting"))
     }
 

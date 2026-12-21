@@ -1,5 +1,7 @@
 package org.maiwithu.maidroid.webui
 
+import org.maiwithu.maidroid.diagnostics.HeapEvidence
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
@@ -197,6 +199,7 @@ internal class WebUiSessionHost(
 
         installSessionDelegates()
         session.open(runtime)
+        HeapEvidence.webUi = "open"
         view.setSession(session)
 
         // 确保内置扩展安装完成后先挂好会话级 MessageDelegate，再放行挂起的首次 loadUri，
@@ -273,6 +276,7 @@ internal class WebUiSessionHost(
     fun setActive(active: Boolean) {
         if (released || sessionActive == active) return
         sessionActive = active
+        HeapEvidence.webUi = if (active) "active" else "paused"
         if (session.isOpen) {
             runCatching { session.setActive(active) }
         }
@@ -285,6 +289,7 @@ internal class WebUiSessionHost(
     fun release() {
         if (released) return
         released = true
+        HeapEvidence.webUi = "closed"
         pendingLoadUrl = null
 
         twoFingerScroll.release()

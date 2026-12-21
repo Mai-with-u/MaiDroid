@@ -19,6 +19,14 @@ internal class SnowLumaFiles(paths: RuntimePaths) {
     val appDir: File = inRootfs(SnowLumaScripts.APP_DIR)
     val entry: File = File(appDir, "index.mjs")
 
+    // 只恢复被打断的目录交换，不覆盖已就位的新版。
+    fun recoverSwap() {
+        val previous = File(appDir.parentFile, "app.previous")
+        if (previous.isDirectory && !java.nio.file.Files.isSymbolicLink(previous.toPath()) &&
+            !java.nio.file.Files.exists(appDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        ) java.nio.file.Files.move(previous.toPath(), appDir.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
+
     /** SnowLuma 的工作目录（它把 config/、data/、logs/ 都放在工作目录下），和程序目录分开，升级时整个换掉程序目录。 */
     val dataDir: File = inRootfs(SnowLumaScripts.DATA_DIR)
     val configDir: File = File(dataDir, "config")

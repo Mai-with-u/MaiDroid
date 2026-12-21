@@ -21,6 +21,9 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import org.maiwithu.maidroid.diagnostics.Failure
+import org.maiwithu.maidroid.diagnostics.FailureCause
+import org.maiwithu.maidroid.diagnostics.FailureStep
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
@@ -107,7 +110,12 @@ internal class AppUpdateClient(
     }
 
     /** 查最新正式版 Release；所有线路都失败或都不是有效的 Release 时返回 null。 */
-    suspend fun fetchLatestRelease(apiUrl: String): MirrorWin<AppRelease>? = withContext(Dispatchers.IO) {
+    suspend fun fetchLatestRelease(apiUrl: String, onFailure: (Failure) -> Unit = {}): MirrorWin<AppRelease>? {
+        val failures = ReleaseFailures()
+        return fetchRelease(apiUrl, failures).also { if (it == null) onFailure(failures.summary()) }
+    }
+
+    private suspend fun fetchRelease(apiUrl: String, failures: ReleaseFailures): MirrorWin<AppRelease>? = withContext(Dispatchers.IO) {
         val candidates = GitHubMirrors.candidatesFor(apiUrl, gitHubMirrorsProvider())
         val requestBuilder: (GitHubMirror) -> Request = { mirror ->
             Request.Builder()
@@ -119,7 +127,15 @@ internal class AppUpdateClient(
         val acceptRelease: (GitHubMirror, Call, Response) -> AppRelease? = { _, _, response ->
             response.use {
                 val body = it.body
-                if (!it.isSuccessful || body == null) null else readCapped(body)?.let(::parseAppRelease)
+                if (!it.isSuccessful) {
+                    failures.http(it.code, it.header("X-RateLimit-Remaining") == "0" || it.header("Retry-After") != null)
+                    null
+                } else {
+                    val text = body?.let(::readCapped)
+                    val parsed = text?.let(::parseAppRelease)
+                    if (parsed == null) failures.invalid(text)
+                    parsed
+                }
             }
         }
         // 用户手动锁定或自定义了 GitHub 镜像时，先优先尝试该首选源；仅在其不支持/失败后再放开其余线路并发兜底。
@@ -128,21 +144,21 @@ internal class AppUpdateClient(
                 mirrors = listOf(candidates.first()),
                 timeoutMs = PREFERRED_CHECK_TIMEOUT_MS,
                 request = requestBuilder,
-                accept = acceptRelease
+                accept = acceptRelease, failed = failures::network
             )
             if (preferredWin != null) return@withContext preferredWin
             return@withContext raceMirrors(
                 mirrors = candidates.drop(1),
                 timeoutMs = CHECK_TIMEOUT_MS,
                 request = requestBuilder,
-                accept = acceptRelease
+                accept = acceptRelease, failed = failures::network
             )
         }
         raceMirrors(
             mirrors = candidates,
             timeoutMs = CHECK_TIMEOUT_MS,
             request = requestBuilder,
-            accept = acceptRelease
+            accept = acceptRelease, failed = failures::network
         )
     }
 
@@ -298,6 +314,7 @@ internal class AppUpdateClient(
         timeoutMs: Long,
         request: (GitHubMirror) -> Request,
         accept: (GitHubMirror, Call, Response) -> T?,
+        failed: (IOException) -> Unit = {},
         discard: (T) -> Unit = {}
     ): MirrorWin<T>? = coroutineScope {
         val lock = Any()
@@ -308,7 +325,7 @@ internal class AppUpdateClient(
 
         val attempts = calls.map { (mirror, call) ->
             launch(Dispatchers.IO) {
-                val value = attempt(mirror, call, accept) ?: return@launch
+                val value = attempt(mirror, call, accept, failed) ?: return@launch
                 val won = synchronized(lock) {
                     if (decided) {
                         false
@@ -346,16 +363,19 @@ internal class AppUpdateClient(
     private fun <T : Any> attempt(
         mirror: GitHubMirror,
         call: Call,
-        accept: (GitHubMirror, Call, Response) -> T?
+        accept: (GitHubMirror, Call, Response) -> T?,
+        failed: (IOException) -> Unit
     ): T? {
         val response = try {
             call.execute()
-        } catch (_: IOException) {
+        } catch (error: IOException) {
+            if (!call.isCanceled()) failed(error)
             return null
         }
         return try {
             accept(mirror, call, response).also { if (it == null) response.close() }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (error is IOException && !call.isCanceled()) failed(error)
             response.close()
             null
         }
@@ -415,3 +435,39 @@ internal fun rangeResponseStart(
 }
 
 private val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+
+// 保留各线路的失败类别和状态码，不记录请求地址、响应正文或令牌。
+private class ReleaseFailures {
+    private val reasons = java.util.concurrent.ConcurrentHashMap<FailureCause, String>()
+
+    fun http(status: Int, limited: Boolean) {
+        if (status == 429 || status == 403 && limited) reasons[FailureCause.RateLimited] = "接口限流"
+        else reasons[FailureCause.HttpError] = "HTTP $status"
+    }
+
+    fun invalid(body: String?) {
+        reasons[FailureCause.ReleaseInvalid] = when {
+            body == null -> "响应为空或超过大小限制"
+            body.trimStart().startsWith("<") -> "镜像返回了网页"
+            else -> "无法解析发布信息"
+        }
+    }
+
+    fun network(error: IOException) {
+        val cause = when (error) {
+            is java.net.UnknownHostException -> FailureCause.Dns
+            is java.net.SocketTimeoutException -> FailureCause.Timeout
+            is javax.net.ssl.SSLException -> FailureCause.Tls
+            else -> FailureCause.ConnectionLost
+        }
+        reasons[cause] = cause.title
+    }
+
+    fun summary(): Failure {
+        val ordered = listOf(FailureCause.RateLimited, FailureCause.ReleaseInvalid, FailureCause.HttpError,
+            FailureCause.Tls, FailureCause.Dns, FailureCause.Timeout, FailureCause.ConnectionLost)
+        val cause = ordered.firstOrNull { it in reasons.keys } ?: FailureCause.Timeout
+        val detail = ordered.mapNotNull { reasons[it] }.joinToString("、").ifEmpty { cause.title }
+        return Failure(FailureStep.AppUpdateCheck, "无法取得新版信息（$detail）", cause)
+    }
+}

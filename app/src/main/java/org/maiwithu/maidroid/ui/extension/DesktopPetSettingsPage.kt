@@ -1,5 +1,15 @@
 package org.maiwithu.maidroid.ui.extension
 
+import android.Manifest
+import android.app.role.RoleManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -22,21 +32,38 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.maiwithu.maidroid.pet.assistant.AssistantModels
 import org.maiwithu.maidroid.pet.DesktopPetUiState
 import org.maiwithu.maidroid.ui.component.CollapsingGlassHeaderContainer
 import org.maiwithu.maidroid.ui.component.FlatFeatureIconBadge
@@ -255,6 +282,14 @@ internal fun DesktopPetSettingsPage(
                 }
             }
 
+            if (Build.VERSION.SDK_INT >= 31) {
+                item {
+                    PetSettingsSection("麦麦智能助理", Modifier.overscrollBody(overscroll)) {
+                        AssistantSettings(compact)
+                    }
+                }
+            }
+
             if (switchChecked) {
                 item {
                     PetSettingsSection(
@@ -332,6 +367,112 @@ internal fun DesktopPetSettingsPage(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+@RequiresApi(31)
+private fun AssistantSettings(compact: Boolean) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val roles = context.getSystemService(RoleManager::class.java)
+    fun hasMic() = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    var mic by remember { mutableStateOf(hasMic()) }
+    var selected by remember { mutableStateOf(roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { mic = it }
+    // 用户从系统默认应用或权限设置页返回时同步状态。
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                selected = roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+                mic = hasMic()
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Corners.Chip)).background(CardSurface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            "先连接一次桌宠，再将 MaiDroid 设为默认数字助理。支持的手机可把长按电源键设为唤起助理。",
+            color = TextPrimary, fontSize = TextSizes.Caption
+        )
+        Text(
+            "唤起后自动听写并发送，使用系统语音服务。点「附上本屏」会将唤起时的截图随下一条消息发给麦麦，可能由云端模型处理并保留在聊天记录中。",
+            color = TextMuted, fontSize = TextSizes.Caption
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactActionButton(
+                Icons.Outlined.Explore, if (selected) "已设为助理" else "默认助理",
+                LiquidButtonStyle.SoftAccent, true, compact, {
+                    runCatching {
+                        val intent = if (!selected && roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                            roles.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+                        } else {
+                            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                        }
+                        context.startActivity(intent)
+                    }
+                        .recoverCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+                        .onFailure { Toast.makeText(context, "请在系统设置中搜索「数字助理」", Toast.LENGTH_LONG).show() }
+                }, Modifier.weight(1f)
+            )
+            CompactActionButton(
+                Icons.Outlined.Mic, if (mic) "已授权录音" else "授权麦克风",
+                LiquidButtonStyle.Secondary, !mic, compact,
+                { permission.launch(Manifest.permission.RECORD_AUDIO) }, Modifier.weight(1f)
+            )
+        }
+        AssistantModelPicker(compact)
+    }
+}
+
+/** 用户自行选择模型；未配置时仅展示对话窗口。 */
+@Composable
+private fun AssistantModelPicker(compact: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    suspend fun update(action: () -> String?) {
+        loading = true
+        error = null
+        withContext(Dispatchers.IO) { runCatching(action) }
+            .onSuccess { name = it }
+            .onFailure {
+                error = if (it is IllegalStateException || it is IllegalArgumentException) it.message
+                    ?: "无法读取模型" else "请检查 ZIP 文件和渲染组件下载网络"
+            }
+        loading = false
+    }
+    LaunchedEffect(Unit) { update { AssistantModels.current(context)?.name } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { update { AssistantModels.importZip(context, uri).name } }
+    }
+    Text(
+        when {
+            loading -> "正在准备 Live2D…"
+            error != null -> "Live2D · $error"
+            name != null -> "Live2D · $name"
+            else -> "未设置模型时只显示对话窗。选择含 .model3.json 的 ZIP，首次导入需联网下载渲染组件，模型仅保存在本机。"
+        }, color = TextMuted, fontSize = TextSizes.Caption
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CompactActionButton(
+            Icons.Outlined.FileOpen, if (name == null) "导入 Live2D" else "更换模型",
+            LiquidButtonStyle.Secondary, !loading, compact,
+            { pick.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+            Modifier.weight(1f)
+        )
+        if (name != null) {
+            CompactActionButton(
+                Icons.Outlined.DeleteOutline, "移除模型", LiquidButtonStyle.Secondary, !loading, compact,
+                { scope.launch { update { AssistantModels.remove(context); null } } }, Modifier.weight(1f)
+            )
         }
     }
 }

@@ -1,6 +1,10 @@
 package org.maiwithu.maidroid.runtime
 
+import org.maiwithu.maidroid.terminal.useBoundedLines
+import org.maiwithu.maidroid.diagnostics.commandEvidence
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** proot 容器内一次性命令的执行结果。 */
@@ -26,8 +30,12 @@ internal data class ContainerCommandResult(
  */
 internal class ContainerCommandRunner(
     private val paths: RuntimePaths,
+    private val onRecovery: (String) -> Unit = {},
     mountExternalStorage: () -> Boolean = { true }
 ) {
+    // apt 的列表、锁和 dpkg 状态由所有安装入口共享；一次只执行一份含安装函数的脚本。
+    private val packageInstall = Mutex()
+    private val uvInstall = Mutex()
     private val proot = ProotCommand(paths, mountExternalStorage)
 
     /** 脚本在宿主机上实际执行的 proot 命令行，供安装页和终端日志展示。 */
@@ -39,6 +47,24 @@ internal class ContainerCommandRunner(
 
     /** 交互式 PTY 终端启动所需的宿主侧环境变量数组。 */
     fun interactiveShellEnvironment(): Array<String> = proot.interactiveShellEnvironment()
+
+    // 常规 true 探针失败时，用相同加载器执行独立的 /bin/true，排除额外挂载和 shell。
+    suspend fun probeLoader(): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            val process = ProcessBuilder(paths.prootExecutable.absolutePath, "-r", paths.rootfsDir.absolutePath,
+                "-w", "/", "/bin/true").apply {
+                environment().putAll(proot.environment())
+                redirectErrorStream(true)
+            }.start()
+            try {
+                if (process.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) process.exitValue() else -2
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+                process.inputStream.close()
+                process.outputStream.close()
+            }
+        }.getOrDefault(-1)
+    }
 
     /** 立即把容器时区同步成手机当前时区（手机改时区时调用），返回容器现在用的时区名，没同步成返回 null。 */
     fun syncTimeZone(): String? = proot.syncTimeZone()
@@ -54,7 +80,7 @@ internal class ContainerCommandRunner(
     }
 
     /**
-     * 执行一次性脚本：逐行回调输出 -> 等待退出 -> 返回完整输出。
+     * 执行一次性脚本：逐行回调输出 -> 等待退出 -> 返回有上限的输出。
      * 进程起不来时不抛异常，而是把原因当作一行输出回调出去并以退出码 -1 返回，
      * 这样调用方只需要处理一种失败形态。
      */
@@ -62,7 +88,20 @@ internal class ContainerCommandRunner(
         script: ContainerScript,
         extraEnvironment: Map<String, String> = emptyMap(),
         onLine: (String) -> Unit = {}
+    ): ContainerCommandResult = if (script.installsUv) {
+        uvInstall.withLock { execute(script, extraEnvironment, onLine) }
+    } else if ("maidroid_apt_install()" in script.body || "dpkg --configure" in script.body) {
+        packageInstall.withLock { execute(script, extraEnvironment, onLine) }
+    } else {
+        execute(script, extraEnvironment, onLine)
+    }
+
+    private suspend fun execute(
+        script: ContainerScript,
+        extraEnvironment: Map<String, String>,
+        onLine: (String) -> Unit
     ): ContainerCommandResult = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
         val process = try {
             start(script, extraEnvironment)
         } catch (e: Exception) {
@@ -73,14 +112,33 @@ internal class ContainerCommandRunner(
 
         try {
             val output = StringBuilder()
-            process.inputStream.bufferedReader().useLines { lines ->
+            process.inputStream.bufferedReader().useBoundedLines { lines ->
                 lines.forEach { rawLine ->
                     val line = rawLine.trimEnd('\r')
+                    // 只留诊断所需的尾部，防止安装命令持续输出撑满堆。
+                    if (output.length > 1024 * 1024) {
+                        val cut = output.indexOf("\n", output.length - 512 * 1024) + 1
+                        if (cut > 0) {
+                            val evidence = commandEvidence(output.substring(0, cut)).joinToString("\n")
+                            output.replace(0, cut, "$evidence\n")
+                        }
+                    }
                     output.appendLine(line)
                     onLine(line)
                 }
             }
-            ContainerCommandResult(exitCode = process.waitFor(), output = output.toString())
+            val exit = process.waitFor()
+            if (exit == 0 && output.contains("[自动修复] 系统安装程序中断")) onRecovery("apt")
+            if (exit != 0 && (exit == 137 || output.contains("Killed") || output.contains("exit status 137"))) {
+                val elapsed = (System.nanoTime() - started) / 1_000_000_000L
+                val children = runCatching { countOwnChildProcesses() }.getOrDefault(-1)
+                val facts = "[进程] seconds=$elapsed children=$children exit=$exit"
+                onLine(facts)
+                // 放在末条用户摘要之前，避免改变安装页的失败提示。
+                output.insert(0, "$facts\n")
+                if (exit == 137) output.appendLine("命令退出码: 137")
+            }
+            ContainerCommandResult(exit, output.toString())
         } catch (e: Exception) {
             val message = e.message.orEmpty().ifBlank { e.javaClass.simpleName }
             onLine(message)

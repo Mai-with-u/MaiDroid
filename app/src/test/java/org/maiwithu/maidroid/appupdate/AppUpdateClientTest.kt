@@ -44,6 +44,15 @@ class AppUpdateClientTest {
             exchange.sendResponseHeaders(403, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
+        server.createContext("/limited") { it.sendResponseHeaders(429, -1); it.close() }
+        server.createContext("/html") {
+            it.sendResponseHeaders(200, 0)
+            it.responseBody.use { stream -> stream.write("<html>".toByteArray()) }
+        }
+        server.createContext("/invalid") {
+            it.sendResponseHeaders(200, 0)
+            it.responseBody.use { stream -> stream.write("{}".toByteArray()) }
+        }
         server.start()
     }
 
@@ -93,7 +102,12 @@ class AppUpdateClientTest {
 
         assertEquals("v0.1.3", win?.value?.tag)
         assertEquals(url("/a.apk"), win?.value?.apk?.downloadUrl)
-        assertNull(client.fetchLatestRelease(url("/broken")))
+        for ((path, expected) in mapOf("/broken" to "NET-HTTP", "/limited" to "NET-429",
+            "/html" to "APP-RELEASE", "/invalid" to "APP-RELEASE")) {
+            var cause: String? = null
+            assertNull(client.fetchLatestRelease(url(path)) { cause = it.cause?.code })
+            assertEquals(expected, cause)
+        }
     }
 
     @Test

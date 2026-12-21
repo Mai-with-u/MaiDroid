@@ -27,7 +27,7 @@ internal data class AutoErrorDraft(
 /**
  * 自动报错准入分类、隐私清洗与聚合指纹生成器：
  * 1. App 闪退 / ANR：只留头信息与 Java/Kotlin 异常栈，遇到“闪退前的终端输出”标记立即截断丢弃；
- * 2. 安装 / 容器 / 更新 / 协议端阶段：过滤纯网络抖动等噪音后，提取脱敏尾部 50 行终端报错；
+ * 2. 安装 / 容器 / 更新 / 协议端阶段：过滤纯网络抖动等噪音后，提取本次任务的错误片段及末尾摘要；
  * 3. MaiBot 启动失败：仅通过严格白名单提取纯 Python Traceback 与启动异常行，绝不放行常规业务与聊天日志。
  */
 internal object AutoErrorExtractor {
@@ -69,13 +69,6 @@ internal object AutoErrorExtractor {
         "chat_stream", "recv_msg", "send_msg", "message_content", "group_chat", "private_chat"
     )
 
-    private val INSTALL_ERROR_KEYWORDS = listOf(
-        "error", "fatal", "failed", "exception", "cannot", "permission denied",
-        "exit code", "not found", "returned error", "no such file", "unable to",
-        "segmentation fault", "killed", "exec format", "traceback",
-        "安装失败", "配置失败", "退出码", "需要 maibot", "还没生成", "不完整", "失败：", "失败:"
-    )
-
     // QQ 适配器配置等待期只放行插件加载/依赖相关的 MaiBot 输出，剔除图片嵌入、聊天推理等无关业务异常
     private val ADAPTER_RELEVANT_MAIBOT_KEYWORDS = listOf(
         "snowluma", "adapter", "manifest", "插件", "silk-python", "低于最小要求"
@@ -112,21 +105,10 @@ internal object AutoErrorExtractor {
         "droppedframe("
     )
 
-    // dpkg 安装正常解包/配置包列表的进度行，避免包名本身带 "error"（如 liberror-perl）抢占错误标题
-    private val DPKG_PROGRESS_PREFIXES = listOf(
-        "unpacking ",
-        "preparing to unpack ",
-        "selecting previously unselected package",
-        "setting up "
-    )
-
     private val CRASH_HEADER_VERSION_RE = Regex("""^MaiDroid\s+([0-9A-Za-z._-]+)""")
 
     // 终端里的 MaiBot 日志可能带 `[MaiBot] ` / `[麦麦] ` 前缀；剥离时只吃掉紧跟 `]` 的 1 个空格，保留栈帧自身的 2 空格缩进。
     private val MAIBOT_LINE_PREFIX_RE = Regex("""^\[(?:MaiBot|麦麦)](?: |$)""")
-
-    // 正常退出码（如 apt/git 成功输出 exit code: 0）不得因匹配到 "exit code" 关键词而被当成错误标题
-    private val ZERO_EXIT_CODE_RE = Regex("""(?i)(?:exit code|退出码)\s*[:：]?\s*0\b""")
 
     private val EXCEPTION_CLASS_LINE =
         Regex("""^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt)|SyntaxError|IndentationError|MemoryError|SystemExit|TOMLDecodeError|ModuleNotFoundError|ImportError)\b.*""")
@@ -191,7 +173,15 @@ internal object AutoErrorExtractor {
         FailureStep.MaiBotCrash,
         FailureStep.MaiBotNotStarted,
         FailureStep.MaiBotTimeout ->
-            if (cause in MAIBOT_NOISE_CAUSES) null else AutoErrorCategory.MaiBotBoot
+            if (cause in MAIBOT_NOISE_CAUSES || message.startsWith("WebUI 监听地址无法解析") ||
+                message.contains("更新未完成，请在设置中继续同步依赖")) null else AutoErrorCategory.MaiBotBoot
+        FailureStep.SshConfig -> null
+        FailureStep.UpdatePrecheck ->
+            if (cause in INSTALL_NOISE_CAUSES || "目录缺少 Git 信息" in message || "目录不是 Git 仓库" in message)
+                null else AutoErrorCategory.Install
+        FailureStep.NapCatAdapterConfig, FailureStep.SnowLumaAdapterConfig ->
+            if (cause in INSTALL_NOISE_CAUSES || "请在 WebUI 机器人管理页创建或启动 Bot" in message)
+                null else AutoErrorCategory.Install
         // QQ 官方机器人连接期已处于消息收发运行期，保守拦截自动上下文上报
         FailureStep.QqOfficialConnect -> null
         FailureStep.NapCatPrecheck,
@@ -204,7 +194,8 @@ internal object AutoErrorExtractor {
         FailureStep.NapCatInstall,
         FailureStep.SnowLumaInstall ->
             // 用户填写的自定义仓库/直链找不到对应发布包属于用户源地址问题，不污染远端报错看板
-            if (cause in INSTALL_NOISE_CAUSES || message.contains("从自定义地址下载不到有效的")) {
+            if (cause in INSTALL_NOISE_CAUSES || message.contains("从自定义地址下载不到有效的") ||
+                "SnowLuma 发行包内容不完整" in message) {
                 null
             } else {
                 AutoErrorCategory.Install
@@ -312,6 +303,9 @@ internal object AutoErrorExtractor {
             .filter { line ->
                 val trimmed = line.trim()
                 if (trimmed.isEmpty()) return@filter false
+                // 只需结构化摘要，不附带会话记录、远端地址或用户凭据。
+                if (step in setOf(FailureStep.SshStart, FailureStep.AppUpdateCheck,
+                        FailureStep.UpdatePrecheck, FailureStep.SshSetup)) return@filter false
                 if (trimmed.contains(FAILURE_LOG_PREFIX)) return@filter false
                 if (containsChatPrivacyKeyword(trimmed)) return@filter false
                 if (isQqQrNoiseLine(trimmed)) return@filter false
@@ -322,32 +316,25 @@ internal object AutoErrorExtractor {
             .takeLast(MAX_INSTALL_TAIL_LINES)
 
         val contextText = if (filtered.isNotEmpty()) {
-            trimTailToChars(redactor.redact(filtered.joinToString("\n")), MAX_CONTEXT_CHARS)
+            val text = redactor.redact(filtered.joinToString("\n"))
+            // 首个 dpkg 报错和最终状态同样重要，长日志从中间截断。
+            if (text.length <= MAX_CONTEXT_CHARS) text else
+                text.take(4000) + "\n…\n" + text.takeLast(MAX_CONTEXT_CHARS - 4003)
         } else {
             redactedMessage
         }
 
-        val sigSourceLines = contextText.lines().map(String::trim).filter(String::isNotEmpty)
-        val allowMaiBotSignal = step in ADAPTER_CONFIG_STEPS
-        val highSignalLine = sigSourceLines.lastOrNull { line ->
-            val lower = line.lowercase()
-            val strippedLower = if (lower.startsWith("[")) lower.substringAfter("]", lower).trimStart() else lower
-            !line.startsWith("[MaiDroid] ") &&
-                (allowMaiBotSignal || !line.startsWith("[MaiBot]")) &&
-                (!allowMaiBotSignal || !NAPCAT_LOGIN_ERROR_RE.containsMatchIn(line)) &&
-                DPKG_PROGRESS_PREFIXES.none { strippedLower.startsWith(it) } &&
-                !ZERO_EXIT_CODE_RE.containsMatchIn(line) &&
-                INSTALL_ERROR_KEYWORDS.any { lower.contains(it) }
-        } ?: redactedMessage
-
-        val normalizedSig = normalizeSignatureLine(highSignalLine)
+        // 标题始终采用本次失败摘要。路径、包名、并发进程日志不参与已分类故障的聚合。
+        val exit = Regex("""(?:退出码|exit code|exit status)[:：]?\s*(-?\d+)\b""", RegexOption.IGNORE_CASE)
+            .find(redactedMessage)?.groupValues?.get(1)
+        val normalizedSig = when {
+            step == FailureStep.SshStart && exit == "137" -> "sshd-exit-137"
+            exit != null -> "exit-$exit"
+            cause != null -> errorCode
+            else -> normalizeSignatureLine(redactedMessage)
+        }
         val fingerprint = sha256Hex("install|$errorCode|$normalizedSig").take(32)
-        val titlePrefix = cause?.title ?: step.label
-        val title = if (highSignalLine != redactedMessage && highSignalLine.length > 6) {
-            "$titlePrefix：${highSignalLine.take(96)}"
-        } else {
-            "$titlePrefix：$redactedMessage"
-        }.take(MAX_TITLE_CHARS)
+        val title = "${cause?.title ?: step.label}：$redactedMessage".take(MAX_TITLE_CHARS)
 
         return AutoErrorDraft(
             category = AutoErrorCategory.Install,

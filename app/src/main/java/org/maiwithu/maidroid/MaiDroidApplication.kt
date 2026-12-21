@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import com.tencent.mmkv.MMKV
 import org.maiwithu.maidroid.remote.RemoteOpsManager
+import org.maiwithu.maidroid.diagnostics.HeapEvidence
 import org.maiwithu.maidroid.service.MaiBotRuntimeService
 import org.maiwithu.maidroid.settings.AppSettingsRecovery
 import java.io.File
@@ -17,6 +18,11 @@ class MaiDroidApplication : Application() {
     /** 全进程共享的组件，用 context.appDependencies 访问。 */
     internal lateinit var dependencies: AppDependencies
         private set
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        HeapEvidence.lastTrim = level
+    }
 
     override fun onCreate() {
         super.onCreate()

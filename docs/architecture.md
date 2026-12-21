@@ -286,7 +286,9 @@ flowchart TB
 - 新增失败点：用一个 `FailureStep`（没有合适的就加一个，码要短、全大写、不重复，`FailureCodesTest` 会检查），失败时用 `failureOf(步骤, 说明, 输出)` 生成 `Failure` 放进界面状态，并写一行 `logLine()`，界面放一个 `FailureNotice`。新增原因：先拿到真机日志或 Issue 里的原文，加进规则表并补测试。
 - 反馈：`DiagnosticsManager.prepare` 收集版本、设备、权限、网络、容器和进程状态、最近几次进程结束的原因（`ApplicationExitInfo`）、终端日志、MaiBot 最新的日志和闪退记录，经 `LogRedactor` 打码：已知的令牌、密钥、密码、QQ 号原样替换，再按规则替换 API Key、Bearer、URL 里的密钥参数、QQ 号、手机号和公网 IP。“保存诊断包”把报告和全部日志存成脱敏 zip，方便发进用户反馈群或随 Issue 上传；“去 GitHub 反馈”复制报告和日志尾部，打开按 `.github/ISSUE_TEMPLATE/bug_report.yml` 的字段 id 预填好版本、机型、错误码的表单（GitHub 只能预填文本框，下拉选项要用户自己选）；“QQ 群反馈”（`QqFeedbackGroupDialog`，设置页“帮助 > QQ 反馈群”也打开它）展示群号与入群验证答案（优先取 `AppUpdateManager` 查到的最新正式版版本号，未查到时回退当前版本），复制验证答案并打开加群链接。
 - 远程公告与热规则：`RemoteOpsManager` 在打开界面及前台服务每小时后台拉取经 ECDSA P-256 签名的远程清单（主源不可达时经 `GitHubMirrors` 并发兜底），验签通过后一方面把 `failureHints` 合并进 `FailureRules.kt`（不发版即可补充新报错的人话建议），另一方面按版本、品牌、协议端筛选当前生效公告展示在设置页/首次引导横幅、根界面强提醒弹窗或系统通知栏。
-- 自动脱敏报错上报：`RemoteOpsManager` 在“匿名运行统计”开启时订阅终端失败行、冷启补报未上报的 `CrashRecorder` 记录并监听后台 MaiBot 启动异常，经 `AutoErrorExtractor` 与 `LogRedactor` 严格裁除闪退前终端与聊天内容（MaiBot 启动失败仅抽取纯 Python `Traceback` 或白名单启动行），附带 `buildType` 和 24 小时同指纹冷却/每日 8 条配额发往 `/v1/error-report` 并在服务端按 `(fingerprint, build_type)` 隔离聚合。
+- 开启匿名运行统计时，安装与更新任务通过 `TerminalLog.appendFailure` 发送结构化失败事件。只从当前命令输出提取失败位置及末尾摘要。麦麦启动问题只取进程自己的 Python 栈或白名单行。普通网络中断、本地地址错误和非标准安装提示仅计数。相同指纹冷却 24 小时，每台每天最多上报 8 条脱敏样本。
+- 发送前先在应用私有的 `noBackupFilesDir/pending-ops` 原子写入脱敏请求或恢复事件类型。保留最近 24 小时内最多 16 个文件，同类离线恢复事件合并。冷启动、重连和成功心跳会补发。已确认、跨版本或损坏的文件会丢弃，关闭统计会清理队列。服务器按收到上报的时间统计，补报样本额外显示延迟秒数。
+- ANR 有系统记录时仅提取主线程方法名。Java OOM 跳过终端正文，记录堆、日志占用和 WebUI 状态。Ops 分开显示最近 7 天正式版 SSH、APT 和更新检查的自愈上报次数。历史安装样本读取时会过滤无关终端输出，原始指纹和处理状态不变。
 
 ## 扛得住暴力测试：断网、闪退、强杀、存储满、断电
 
@@ -298,7 +300,7 @@ flowchart TB
 2. **进度存在文件里，重开后现读**。OOBE 走到哪一步存在 `AppSettings.oobeStep`；其余状态（容器、依赖、平台装没装）都从文件系统现读，不另存一份。
 3. **先写到临时位置，做完再改名**。解包到 `debian.tmp`、`termux.tmp`，克隆到 `/opt/MaiBot.tmp`，完成后改名成正式目录；下次开工前先删掉上次留下的临时目录（`RuntimeAssetInstaller.discardStaging`），删正式目录前先删完成标记。
 4. **小文件原子写，大批量写完先落盘**。配置、凭据、标记一律用 `writeTextAtomically`（写临时文件 -> fsync -> 原子改名），断电后要么是旧内容、要么是新内容。解包、装 QQ、克隆、装依赖这类大批量写入，完成后先 `flushFileSystems()` 再写完成标记，断电后不会出现“标记在、文件是空的”。
-5. **每段容器脚本都假设上次跑了一半**。apt 前先 `dpkg --configure -a`，git 前先清掉打断时留下的 `.lock`，NapCat 没装完的目录只留最新一份备份。在线更新动源码前先把目标提交记进 `maibot-update-pending`，被打断后下次打开不联网接着做完（`MaiBotUpdateScripts.resumeInterrupted`）。
+5. **每段容器脚本都假设上次跑了一半**。apt 前先 `dpkg --configure -a`，git 前先清掉打断时留下的 `.lock`，NapCat 没装完的目录只留最新一份备份。在线更新由 UpdateJournal 持久化新旧提交和当前阶段。被打断时按记录继续检出或同步依赖，缺少缓存时需要联网。
 6. **联网的步骤要能断网**。开工前看 `NetworkStatus`，失败时手机已经没网就改报 `NET-OFFLINE`，不让“各镜像都超时”把人带偏。OOBE 断网失败后等网络回来自动重试，其他网络错误隔 30 秒、90 秒各自动重试一次（`OobeAutoRetry`）。所有下载都要有超时：apt 30 秒没动静算失败，curl、git 有低速限制，不能无限等。容器 DNS 在前台服务启动和网络切换时重写（`ContainerDns.refresh`），换了 Wi-Fi 不会还用旧网关。
 7. **空间不够要先说**。开工前用 `StorageSpace.shortageFailure` 按预估量检查，不够直接报 `DISK-FULL` 并给“清理空间”按钮；只在看着不够时才扣掉上次已下载的缓存再判断，免得重试时被自己下好的缓存挡住。日志文件写不进去时停一分钟再试（`TerminalLogFiles`），不能把应用带崩。剩余空间低于 300 MB 时进主页提醒一次（`LowStorageDialog`）。
 8. **一处出错不能带走全部**。长驻的协程作用域都用 `backgroundScope`（SupervisorJob，未捕获的异常写进终端日志），某个协程出错不会连带停掉 MaiBot 和 NapCat。GeckoView 内容进程崩溃或被系统回收时由 `ContentDelegate.onCrash`/`onKill` 通知宿主释放旧会话并换一个新的 `WebUiSessionHost` 重新加载，2 分钟内连崩 3 次就停下等用户点重试（`WebUiRenderCrashGuard`）。MMKV 文件损坏时由 `AppSettingsRecovery` 恢复，不闪退。

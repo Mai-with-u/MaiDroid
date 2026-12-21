@@ -72,6 +72,7 @@ import org.maiwithu.maidroid.ui.diagnostics.FeedbackDialog
 import org.maiwithu.maidroid.ui.theme.BrandOrange
 import org.maiwithu.maidroid.ui.theme.CardBorder
 import org.maiwithu.maidroid.ui.theme.CardSurface
+import org.maiwithu.maidroid.ui.component.AdvancedAccessDialog
 import org.maiwithu.maidroid.ui.theme.Corners
 import org.maiwithu.maidroid.ui.theme.TerminalBackground
 import org.maiwithu.maidroid.ui.theme.TextPrimary
@@ -117,9 +118,10 @@ internal fun TerminalOutputScreen(
     }
 }
 
-/** 嵌在 OOBE 平板布局右下方的终端面板，仅展示安装/启动日志流，右上角的叉收起面板。 */
+/** OOBE 大屏面板在基础容器就绪后也可切到交互终端。 */
 @Composable
 internal fun TerminalOutputPanel(
+    enableInteractiveShell: Boolean,
     logs: List<String>,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -135,7 +137,7 @@ internal fun TerminalOutputPanel(
             logs = logs,
             onDismiss = onDismiss,
             embedded = true,
-            enableInteractiveShell = false,
+            enableInteractiveShell = enableInteractiveShell,
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -171,7 +173,17 @@ private fun TerminalViewer(
         initialPage = 0,
         pageCount = { if (enableInteractiveShell) 2 else 1 }
     )
-    val currentPage = if (enableInteractiveShell && pagerState.currentPage == 1) {
+    // 点击、横滑和恢复页码统一走确认。确认前不挂载终端视图，也不显示可执行命令的工具栏。
+    val enteringShell = active && enableInteractiveShell && pagerState.currentPage == 1
+    var confirmed by remember(enteringShell) { mutableStateOf(false) }
+    if (enteringShell && !confirmed) {
+        AdvancedAccessDialog(
+            action = "进入终端",
+            onDismiss = { pagerState.requestScrollToPage(0) },
+            onConfirm = { confirmed = true }
+        )
+    }
+    val currentPage = if (enteringShell && confirmed) {
         TerminalPage.Shell
     } else {
         TerminalPage.Output
@@ -202,6 +214,10 @@ private fun TerminalViewer(
         if (currentPage == TerminalPage.Shell) {
             if (viewer.selecting) viewer.clearSelection()
             if (viewer.searchOpen) closeSearch()
+        } else {
+            // 离开终端时视图已卸载，清除 TUI 鼠标或选字状态，允许再次横滑进入。
+            shellSelectingText = false
+            shellMouseTracking = false
         }
     }
 
@@ -314,7 +330,7 @@ private fun TerminalViewer(
                             horizontalPadding = if (wide) 16.dp else 6.dp,
                             modifier = outputPageModifier
                         )
-                    } else {
+                    } else if (currentPage == TerminalPage.Shell) {
                         ContainerTerminalPane(
                             shellManager = shellManager,
                             isActivePage = active && currentPage == TerminalPage.Shell,

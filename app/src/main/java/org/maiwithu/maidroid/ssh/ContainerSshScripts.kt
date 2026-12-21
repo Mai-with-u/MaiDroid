@@ -36,50 +36,17 @@ internal object ContainerSshScripts {
             export DEBIAN_FRONTEND=noninteractive
             root_password=${shellQuote(rootPassword)}
 
-            maidroid_dpkg_preflight() {
-                mkdir -p /var/lib/dpkg /var/lib/dpkg/updates
-                if [ -f /var/lib/dpkg/status ] && [ ! -f /var/lib/dpkg/status-old ]; then
-                    cp /var/lib/dpkg/status /var/lib/dpkg/status-old 2>/dev/null || true
-                fi
-                if [ -f /var/lib/dpkg/status-new ]; then
-                    mv /var/lib/dpkg/status-new /var/lib/dpkg/status
-                fi
+            # 状态数据库只交给 dpkg 处理，status-new 可能是强退时留下的半份文件。
+            maidroid_sshd_ready() {
+                [ -x /usr/sbin/sshd ] &&
+                    [ "${'$'}(dpkg-query -W -f='${'$'}{Status}' openssh-server 2>/dev/null)" = 'install ok installed' ]
             }
-
-            maidroid_dpkg_repair() {
-                rm -f /var/lib/dpkg/status-old
-                if [ -f /var/lib/dpkg/status ]; then
-                    cp /var/lib/dpkg/status /var/lib/dpkg/status-old 2>/dev/null || true
+            if ! maidroid_sshd_ready; then
+                dpkg --configure -a || true
+                if ! maidroid_sshd_ready; then
+                    maidroid_apt_install openssh-server || exit 1
+                    maidroid_sshd_ready || { echo "openssh-server is not installed"; exit 127; }
                 fi
-                if [ -f /var/lib/dpkg/status-new ]; then
-                    mv /var/lib/dpkg/status-new /var/lib/dpkg/status
-                fi
-                if [ -f /var/lib/dpkg/status ]; then
-                    sed -i '/^Package: openssh-server$/,/^$/s/^Status:.*/Status: install ok installed/' /var/lib/dpkg/status 2>/dev/null || true
-                fi
-                dpkg --configure -a 2>/dev/null || true
-                apt-get -f install -y 2>/dev/null || true
-            }
-
-            maidroid_dpkg_preflight
-            if [ ! -x /usr/sbin/sshd ]; then
-                # 下载失败时按 AptMirrors 的顺序自动换源重试；装到一半失败（dpkg 半装）再修复后重装
-                maidroid_apt_install openssh-server || {
-                    echo "apt install openssh-server failed, repairing dpkg state"
-                    maidroid_dpkg_repair
-                    if [ ! -x /usr/sbin/sshd ]; then
-                        apt-get install -y --fix-broken || apt-get install -y --no-install-recommends openssh-server --fix-missing
-                    fi
-                }
-            fi
-
-            if [ ! -x /usr/sbin/sshd ]; then
-                echo "openssh-server is not installed"
-                exit 127
-            fi
-
-            if [ -f /etc/ssh/moduli.dpkg-new ] && [ ! -f /etc/ssh/moduli ]; then
-                mv /etc/ssh/moduli.dpkg-new /etc/ssh/moduli
             fi
 
             if ! grep -q '^sshd:' /etc/passwd 2>/dev/null; then

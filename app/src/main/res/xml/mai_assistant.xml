@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 起系统仍校验 recognitionService 字段存在，实际识别交给系统默认引擎。 -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="org.maiwithu.maidroid.pet.assistant.MaiAssistantSessionService"
+    android:recognitionService=""
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

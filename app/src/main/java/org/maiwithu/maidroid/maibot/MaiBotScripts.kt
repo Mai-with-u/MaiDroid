@@ -14,17 +14,14 @@ import org.maiwithu.maidroid.runtime.shellQuote
 
 /**
  * MaiBot 本体在容器里的安装与运行脚本，对应上游 installation.md 的手动步骤：
- * 克隆源码 -> 安装 uv -> 准备 Python 解释器 -> uv sync 装依赖 -> uv run python bot.py 启动。
+ * 克隆源码 -> 安装 uv -> 准备 Python 解释器 -> uv sync 装依赖 -> 直接启动虚拟环境内的 Python。
  */
 internal object MaiBotScripts {
     const val REPOSITORY_URL = "https://github.com/Mai-with-u/MaiBot.git"
 
-    // MaiBot 的 requires-python 只写了 >=3.12，没有上限也没有 .python-version，uv 会自动选最新的 Python。
-    // 新版 Python 刚发布时，pydantic-core、pyarrow、zstandard 等包在 aarch64 上还没有预编译包，
-    // uv 只能退回源码编译，而容器里没有 C 编译器和 Rust，uv sync 会直接失败。
-    // 这里把范围压在 3.12~3.13：全新安装时 uv 选其中最新的 3.13（与上游 Dockerfile 一致），
-    // 已经装好 3.12 的旧环境也不会被重建。
-    const val UV_PYTHON_REQUEST = ">=3.12,<3.14"
+    // Python 对齐 Docker 的次版本。PRoot 下单独固定 uv，避免上游更新改变文件复制行为。
+    const val UV_PYTHON_REQUEST = "3.13"
+    const val UV_VERSION = "0.13.0"
 
     // 停止时等 Runner 退出的上限：Runner 最多等 Worker 关闭 60 秒，超时强杀 Worker 后再等 5 秒回收
     // （MaiBot 的 WORKER_SHUTDOWN_TIMEOUT），所以 Runner 最晚约 65 秒退出，这里再留一些余量。
@@ -33,9 +30,9 @@ internal object MaiBotScripts {
     private const val MAIBOT_DIR = InContainerPaths.MAIBOT_DIR
 
     // uv 官方安装脚本（会跳转到 releases.astral.sh），以及 GitHub 发布页上的同一份，后者可以经镜像下载。
-    private const val UV_INSTALLER_URL = "https://astral.sh/uv/install.sh"
+    private const val UV_INSTALLER_URL = "https://astral.sh/uv/$UV_VERSION/install.sh"
     private const val UV_INSTALLER_GITHUB_URL =
-        "https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh"
+        "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-installer.sh"
 
     // uv 下载 Python 时 UV_PYTHON_INSTALL_MIRROR 替换的就是这个前缀。
     private const val PYTHON_DOWNLOAD_GITHUB_URL =
@@ -65,7 +62,7 @@ internal object MaiBotScripts {
     )
 
     /**
-     * 用 uv 官方安装脚本把 uv 装到 /root/.local/bin；已有能运行的 uv 就直接跳过。
+     * 用 uv 官方安装脚本把 uv 装到 /root/.local/bin；仅精确匹配目标版本时跳过。
      * 按 [gitHubMirrors] 顺序决定的首选策略下载脚本与 binary：
      * - 直连排首位时优先 astral.sh / 官方源，失败再试镜像；
      * - 加速镜像排首位时先按测速或用户选定的代理顺序安装，全部失败再兜底 official，避免卡等官方超时。
@@ -133,12 +130,25 @@ internal object MaiBotScripts {
                 GitHubMirrors.shellFunctions(ordered),
                 """
                 uv_bin="${'$'}HOME/.local/bin/uv"
-                if uv_version="${'$'}("${'$'}uv_bin" --version 2>/dev/null)"; then
+                maidroid_check_uv() {
+                    uv_version="${'$'}("${'$'}1" --version 2>/dev/null)" || return 1
+                    case "${'$'}uv_version" in
+                        "uv $UV_VERSION"|"uv $UV_VERSION "*) return 0 ;;
+                        *) printf "[uv] 需要 $UV_VERSION，实际为 %s\n" "${'$'}uv_version"; return 1 ;;
+                    esac
+                }
+                # 安装锁内清理上次被强退遗留的下载目录。
+                for stale in "${'$'}HOME"/.local/bin/.maidroid-uv.??????; do
+                    [ ! -d "${'$'}stale" ] || rm -rf -- "${'$'}stale"
+                done
+                if maidroid_check_uv "${'$'}uv_bin"; then
                     printf "[uv] already installed: %s\n" "${'$'}uv_version"
                     exit 0
                 fi
 
-                work_dir="${'$'}(mktemp -d)" || exit 1
+                # 与最终文件同目录，断电时不会因跨挂载复制留下半个 uv。
+                mkdir -p "${'$'}HOME/.local/bin" || exit 1
+                work_dir="${'$'}(mktemp -d "${'$'}HOME/.local/bin/.maidroid-uv.XXXXXX")" || exit 1
                 trap 'rm -rf "${'$'}work_dir"' EXIT
                 installer="${'$'}work_dir/uv-installer.sh"
 
@@ -159,8 +169,14 @@ internal object MaiBotScripts {
 
                 maidroid_install_uv_via() {
                     printf "[uv] installing via %s\n" "${'$'}1"
-                    UV_INSTALLER_GITHUB_BASE_URL="${'$'}2" sh "${'$'}installer" &&
-                        uv_version="${'$'}("${'$'}uv_bin" --version)" &&
+                    # 先在临时目录核验，镜像出错时保留旧工具。
+                    stage="${'$'}(mktemp -d "${'$'}work_dir/bin.XXXXXX")" || return 1
+                    UV_UNMANAGED_INSTALL="${'$'}stage" UV_INSTALLER_GITHUB_BASE_URL="${'$'}2" sh "${'$'}installer" &&
+                        maidroid_check_uv "${'$'}stage/uv" &&
+                        sync "${'$'}stage/uv" "${'$'}stage/uvx" &&
+                        mv -f "${'$'}stage/uvx" "${'$'}HOME/.local/bin/uvx" &&
+                        mv -f "${'$'}stage/uv" "${'$'}uv_bin" &&
+                        sync -f "${'$'}uv_bin" && maidroid_check_uv "${'$'}uv_bin" &&
                         printf "[uv] installed: %s\n" "${'$'}uv_version"
                 }
 
@@ -175,7 +191,8 @@ internal object MaiBotScripts {
                 printf "uv 安装失败：官方源和所有 GitHub 镜像都没能装上可运行的 uv，请检查网络后重试\n"
                 exit 1
                 """.trimIndent()
-            ).joinToString("\n")
+            ).joinToString("\n"),
+            installsUv = true
         )
     }
 
@@ -238,10 +255,11 @@ internal object MaiBotScripts {
      * 1. 先检查 [pyPiMirrors] 首选（自动测速最快源或用户指定/自定义源）是否与当前生效的 PYPI_INDEX_FILE 一致，
      *    若不一致则立即切换 UV_INDEX 并更新记忆文件（同时清掉锁死旧源的 uv.lock）；
      * 2. 下载失败按 [pyPiMirrors] 剩余顺序自动换源兜底并记住成功项；
-     * 3. 非下载问题时尝试删除损坏的 .venv 重建一次。
+     * 3. 只有明确的虚拟环境损坏才重建一次，其他失败保留已有包。
      */
     fun syncDependencies(pyPiMirrors: List<PyPiMirror> = PyPiMirrors.ALL): ContainerScript {
-        val ordered = pyPiMirrors.ifEmpty { PyPiMirrors.ALL }
+        val ordered = (pyPiMirrors.ifEmpty { PyPiMirrors.ALL } +
+            PyPiMirrors.ALL.filter { it.indexUrl == "https://pypi.org/simple" }).distinctBy { it.indexUrl.trimEnd('/') }
         val preferred = ordered.first()
         val indexSpecs = ordered.joinToString(" ") { shellQuote("${it.name}|${it.indexUrl}") }
         return ContainerScript(
@@ -269,7 +287,7 @@ internal object MaiBotScripts {
 
                 # proot -0 下部分 wheel（如 opencv-python-headless）会解出只读目录，导致非 root 内核里 uv sync / rm -rf 报 EACCES。
                 maidroid_fix_venv_perms() {
-                    if [ -d .venv ]; then
+                    if [ -d .venv ] && [ ! -L .venv ]; then
                         chmod -R u+rwX .venv 2>/dev/null || true
                     fi
                 }
@@ -289,18 +307,64 @@ internal object MaiBotScripts {
                     chmod -R u+rwX "${'$'}broken_venv" 2>/dev/null || true
                     rm -rf "${'$'}broken_venv" 2>/dev/null || true
                 done
-                maidroid_fix_venv_perms
+                # 普通增量同步不递归 chmod 整个虚拟环境，仅在本轮遇到权限错误时修复。
+                fixed_perms=0
 
+                printf '[uv] sync version=%s\n' "$(uv --version)"
+                # 每次同步独立记录退出码，避免被杀后沿用上次成功状态。
+                export UV_CONCURRENT_DOWNLOADS=3
+                uv_tmp="$(mktemp -d /tmp/maidroid-uv.XXXXXX)" || exit 1
+                trap 'rm -rf "${'$'}uv_tmp"' EXIT
+                fresh_cache=0
                 # 跑一次 uv sync：输出照常打到终端，同时留一份，失败后据此判断怎么修。
-                maidroid_uv_sync() {
-                    { uv sync; echo "${'$'}?" > /tmp/maidroid-uv.status; } 2>&1 | tee /tmp/maidroid-uv.log
-                    return "${'$'}(cat /tmp/maidroid-uv.status 2>/dev/null || echo 1)"
+                maidroid_uv_attempt() {
+                    case "${'$'}{UV_INDEX:-}" in
+                        ${PyPiMirrors.ALL.joinToString("\n") { "${shellQuote(it.indexUrl)}) printf '[uv] source=${PyPiMirrors.ALL.indexOf(it)}\\n' ;;" }}
+                        *) printf '[uv] source=custom\n' ;;
+                    esac
+                    rm -f "${'$'}uv_tmp/status" || exit 1
+                    { uv sync; echo "${'$'}?" > "${'$'}uv_tmp/status"; } 2>&1 | tee "${'$'}uv_tmp/log"
+                    return "${'$'}(cat "${'$'}uv_tmp/status" 2>/dev/null || echo 1)"
                 }
                 maidroid_uv_output_has() {
-                    grep -qiE "${'$'}1" /tmp/maidroid-uv.log 2>/dev/null
+                    grep -qiE "${'$'}1" "${'$'}uv_tmp/log" 2>/dev/null
+                }
+                # 只给内置源记健康状态，不写出自定义地址或凭据。
+                maidroid_uv_health() {
+                    case "${'$'}{UV_INDEX:-}" in
+                        ${PyPiMirrors.ALL.joinToString("\n") { "${shellQuote(it.indexUrl)}) source_id=${it.indexUrl.hashCode()} ;;" }}
+                        *) return 0 ;;
+                    esac
+                    health=/root/.maidroid/pypi-health
+                    mkdir -p "${'$'}health" && printf '%s\n' "${'$'}1" > "${'$'}health/${'$'}source_id" || true
+                }
+                maidroid_uv_sync() {
+                    if maidroid_uv_attempt; then
+                        maidroid_uv_health ok
+                        return 0
+                    fi
+                    if maidroid_uv_output_has '429 Too Many Requests|HTTP 429'; then
+                        export UV_CONCURRENT_DOWNLOADS=1
+                        maidroid_uv_health limited
+                    elif maidroid_uv_output_has '$UV_CACHE_PATTERN' && [ "${'$'}fresh_cache" = 0 ] &&
+                        ! maidroid_uv_output_has '$UV_NOT_FIXABLE_PATTERN'; then
+                        fresh_cache=1
+                        printf "$AUTO_FIX_LOG_PREFIX 本地缓存异常，用独立缓存重试一次\n"
+                        export UV_CACHE_DIR="${'$'}uv_tmp/cache"
+                        maidroid_uv_sync
+                        return ${'$'}?
+                    elif [ "${'$'}fixed_perms" = 0 ] && maidroid_uv_output_has 'Permission denied' &&
+                        maidroid_uv_output_has '[.]venv/'; then
+                        fixed_perms=1
+                        printf "$AUTO_FIX_LOG_PREFIX 修复虚拟环境权限并重试\n"
+                        maidroid_fix_venv_perms
+                        maidroid_uv_sync
+                        return ${'$'}?
+                    fi
+                    return 1
                 }
                 maidroid_uv_download_failed() {
-                    maidroid_uv_output_has '$UV_DOWNLOAD_FAILED_PATTERN' && ! maidroid_uv_output_has '$UV_NOT_FIXABLE_PATTERN'
+                    maidroid_uv_output_has '$UV_DOWNLOAD_FAILED_PATTERN' && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN'
                 }
 
                 maidroid_uv_sync && exit 0
@@ -336,7 +400,9 @@ internal object MaiBotScripts {
                     fi
                 fi
 
-                if [ -d .venv ] && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN'; then
+                # 未知错误和临时故障保留原环境，只有明确指向本地虚拟环境损坏时才重建。
+                if [ -d .venv ] && [ ! -L .venv ] && ! maidroid_uv_output_has '$UV_NOT_REBUILDABLE_PATTERN' &&
+                    maidroid_uv_output_has 'not a valid virtual environment|invalid virtual environment|broken symlink.*[.]venv|[.]venv/bin/python.*No such file|failed to inspect Python interpreter at .*[.]venv'; then
                     printf "$AUTO_FIX_LOG_PREFIX uv sync 失败，虚拟环境可能已损坏，删掉 .venv 重建一次\n"
                     maidroid_remove_venv
                     maidroid_uv_sync && exit 0
@@ -353,7 +419,7 @@ internal object MaiBotScripts {
 
     // uv 输出里出现这些，说明是下载出了问题，换个源有希望（镜像缺包时是 404）。
     private const val UV_DOWNLOAD_FAILED_PATTERN =
-        "Failed to fetch|Failed to download|error sending request|dns error|failed to lookup address|" +
+        "Failed to fetch|Failed to download|429 Too Many Requests|HTTP 429|error sending request|dns error|failed to lookup address|" +
             "timed out|Connection reset|Connection refused|Network is unreachable|Request failed after|" +
             "HTTP status (client|server) error|connection closed|unexpected EOF"
 
@@ -361,24 +427,48 @@ internal object MaiBotScripts {
     private const val UV_NOT_FIXABLE_PATTERN = "No space left on device|NotValidYet|not yet valid"
 
     // 依赖冲突、源码编译失败：问题在依赖本身，重建 .venv 也没用。
+    private const val UV_CACHE_PATTERN =
+        "failed to copy file from /root/.cache/uv|Failed to write to the client cache|Permission denied.*cache/uv"
+
     private const val UV_NOT_REBUILDABLE_PATTERN =
-        "$UV_NOT_FIXABLE_PATTERN|No solution found|unsatisfiable|Failed to build|Build backend failed"
+        "$UV_NOT_FIXABLE_PATTERN|$UV_CACHE_PATTERN|^Killed$|No solution found|unsatisfiable|Failed to build|Build backend failed"
 
     /**
      * 前台运行 MaiBot：优先直接执行 .venv/bin/python 并用 exec 原地替换外层 /bin/sh，
      * 省掉 script 伪终端与 uv 包装进程占用的幻影进程名额；依赖 PYTHONUNBUFFERED=1 按行实时刷新输出。
      * 仅在 .venv 缺失时回退 exec uv run python bot.py；启动前需要注入 MaiBotAgreement 的协议 hash。
      */
+    // 只诊断监听地址，不修改用户网络设置，也不依赖联网成功才能启动。
+    private val checkBindHosts = shellQuote(
+        """
+        import socket, tomllib, os
+        try:
+            with open("host/config.toml", "rb") as f:
+                hosts = tomllib.load(f).get("webui", {}).get("hosts", [])
+            for host in [*hosts, os.getenv("HTTP_HOST", os.getenv("WEBUI_HOST", ""))]:
+                if not host or host in ("localhost", "*"): continue
+                try:
+                    socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
+                except OSError:
+                    print("[WebUI] 监听地址非 IP，若解析失败请检查 host/config.toml 的 webui.hosts 和 HTTP_HOST，本机可用 127.0.0.1")
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        """.trimIndent()
+    )
+
     fun launch(): ContainerScript = ContainerScript(
-        body = "${uvPrelude()}; cd ${shellQuote(MAIBOT_DIR)} && " +
+        // 正常路径直接执行已有 Python，不检查网络、不等待 uv 回退。
+        body =
+            "${uvPrelude()}; cd ${shellQuote(MAIBOT_DIR)} || exit 1; " +
             "if [ -d ${shellQuote("$MAIBOT_DIR/.venv")} ]; then " +
             "chmod u+rx ${shellQuote("$MAIBOT_DIR/.venv")} ${shellQuote("$MAIBOT_DIR/.venv/bin")} 2>/dev/null || true; " +
             "fi; " +
             "export PYTHONUNBUFFERED=1 VIRTUAL_ENV=${shellQuote("$MAIBOT_DIR/.venv")} " +
             "PATH=${shellQuote("$MAIBOT_DIR/.venv/bin")}:\"\$PATH\"; " +
             "if [ -x ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} ]; then " +
+            "if [ -f host/config.toml ]; then .venv/bin/python -I -S -c $checkBindHosts || true; fi; " +
             "exec ${shellQuote("$MAIBOT_DIR/.venv/bin/python")} bot.py; " +
-            "else exec uv run python bot.py; fi",
+            "else ${requireUvScript()}; exec uv run python bot.py; fi",
         workingDirectory = MAIBOT_DIR,
         excludeTopCpuCluster = true
     )
@@ -424,9 +514,9 @@ internal object MaiBotScripts {
     // 接在 uvPrelude 后面：uv 跑不起来就直接用中文说明退出，不让后面的命令只留下一句 uv: not found。
     private fun requireUvScript(): String =
         """
-        if ! uv --version >/dev/null 2>&1; then
-            printf "找不到可用的 uv，请重试\n"
-            exit 127
-        fi
+        case "${'$'}(uv --version 2>/dev/null)" in
+            "uv $UV_VERSION"|"uv $UV_VERSION "*) ;;
+            *) printf "找不到 uv $UV_VERSION，请重试\n"; exit 127 ;;
+        esac
         """.trimIndent()
 }

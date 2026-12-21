@@ -6,6 +6,18 @@ import org.junit.Test
 class OobeSetupStateTest {
 
     @Test
+    fun shellNeedsBaseContainerButNotGitOrPython() {
+        val initial = OobeSetupState.beforeFirstCheck()
+        assertEquals(false, initial.canOpenShell)
+        val ready = initial.containerTasks.map { it.copy(status = OobeTaskStatus.Done) }
+        val gitFailure = OobeTask(OobeTaskKind.Git, "Git", OobeTaskStatus.Failed)
+        assertEquals(true, initial.copy(containerTasks = ready + gitFailure).canOpenShell)
+        for (task in ready) {
+            assertEquals(false, initial.copy(containerTasks = ready - task).canOpenShell)
+        }
+    }
+
+    @Test
     fun `later step waits while an earlier step is not done`() {
         val tasks = sequentialTasks(
             OobeTaskCheck(OobeTaskKind.MaiBotSource, "MaiBot 源码", done = true),

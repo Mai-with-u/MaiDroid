@@ -14,6 +14,7 @@ export interface ErrorReportExtra {
   availableStorageMb?: number | null;
   availableMemMb?: number | null;
   lastExitReason?: string | null;
+  runtime?: Record<string, string>;
 }
 
 export interface ValidatedErrorReport {
@@ -69,6 +70,13 @@ function safeOptInt(val: unknown): number | null {
   return typeof val === "number" && Number.isFinite(val) ? Math.trunc(val) : null;
 }
 
+// 兼容仍未更新的客户端。旧样本在读取时执行相同处理，不修改历史记录。
+export function redactRuntimeText(text: string): string {
+  return text
+    .replace(/(\bsession(?:[_-]?id)?["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi, "$1<已隐藏>")
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1<已隐藏>@");
+}
+
 /** 校验并规范化客户端自动报错 JSON；缺少核心字段或格式不合法时返回 null。 */
 export function validateErrorReportPayload(raw: unknown): ValidatedErrorReport | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -109,6 +117,27 @@ export function validateErrorReportPayload(raw: unknown): ValidatedErrorReport |
   if (availableMemMb !== null) extra.availableMemMb = availableMemMb;
   const lastExitReason = safeStr(extraObj.lastExitReason, 96);
   if (lastExitReason !== null) extra.lastExitReason = lastExitReason;
+  // 只接收固定字段和枚举，避免自定义源、凭据和目录名混入环境信息。
+  if (extraObj.runtime && typeof extraObj.runtime === "object") {
+    const incoming = extraObj.runtime as Record<string, unknown>;
+    const runtime: Record<string, string> = {};
+    const version = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+    for (const [key, rule] of Object.entries({
+      uv: version, python: version, installedBot: version, branch: /^(main|dev)$/,
+      phase: /^(setup|switch|resume|staging|runtime|restore|update|repair|rollback)$/,
+      mirror: /^(tuna|aliyun|tencent|ustc|pypi|project|custom)$/,
+      retries: /^\d{1,2}$/, freshCache: /^yes$/, source: /^task$/,
+      seconds: /^\d{1,9}$/, children: /^\d{1,5}$/, exit: /^-?\d{1,4}$/,
+      abi: /^(arm64-v8a|armeabi-v7a|x86_64|x86|riscv64)$/, probe: /^-?\d{1,3}$/,
+      loader: /^(true|false)$/, rootfs: /^(true|false)$/, bootstrap: /^(true|false)$/,
+      heapMb: /^\d{1,6}$/, heapLimitMb: /^\d{1,6}$/, logChars: /^\d{1,8}$/, logLines: /^\d{1,4}$/,
+      trim: /^-?\d{1,3}$/, webUi: /^(open|active|closed|paused)$/, queueAge: /^\d{1,5}$/,
+    })) {
+      const value = incoming[key];
+      if (typeof value === "string" && rule.test(value)) runtime[key] = value;
+    }
+    if (Object.keys(runtime).length) extra.runtime = runtime;
+  }
 
   return {
     installId,
@@ -121,9 +150,9 @@ export function validateErrorReportPayload(raw: unknown): ValidatedErrorReport |
     manufacturer: safeStr(obj.manufacturer, 48) || "unknown",
     model: safeStr(obj.model, 64) || "unknown",
     sdkInt: safeInt(obj.sdkInt),
-    title,
-    message,
-    contextText,
+    title: redactRuntimeText(categoryRaw === "install" && extra.runtime?.source !== "task" ? message.slice(0, 180) : title),
+    message: redactRuntimeText(message),
+    contextText: safeContext(categoryRaw, extra.runtime?.source, contextText),
     extra,
   };
 }
@@ -217,4 +246,15 @@ export function summarizeSampleDistribution(samples: SampleMetadata[]): SampleDi
     manufacturers: topBuckets(manufacturers),
     sdks: topBuckets(sdks),
   };
+}
+
+// 旧包会把共享终端当作安装日志。只保留能定位安装故障的技术行，同样适用于历史样本读取。
+export function safeContext(category: string, source: unknown, text: string): string {
+  if (category !== "install") return redactRuntimeText(text);
+  const technical = /^(?:dpkg(?:-deb)?:|E: |W: GPG error:|Unknown error executing apt-key|Killed$|exit code:|error: |fatal: |Caused by:|failed to (copy|write|download|fetch)|[×╰]|(?:installed )?[a-z0-9.+:-]+ package post-installation script subprocess returned error exit status)/i;
+  const kept = text.split("\n").filter(line => {
+    if (/^\s*\[(?:NapCat|SnowLuma|ContainerSSH|MaiBot|麦麦|MaiDroid|Bridge|WebUI)/i.test(line)) return false;
+    return source === "task" || technical.test(line.trim());
+  });
+  return redactRuntimeText(kept.join("\n"));
 }

@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MaiBotChannelTest {
+    private val plan = PendingUpdate(GitRevision(MaiBotChannel.Testing, "a".repeat(40)))
     @Test
     fun `channels map to upstream main and dev`() {
         assertEquals(MaiBotChannel.Stable, MaiBotChannel.ofBranch("main"))
@@ -30,7 +31,7 @@ class MaiBotChannelTest {
 
     @Test
     fun `switching to a channel fetches and checks out its branch`() {
-        val body = MaiBotUpdateScripts.fetchAndReset(MaiBotChannel.Testing.branch).body
+        val body = MaiBotUpdateScripts.fetchLatest("dev").body + MaiBotUpdateScripts.checkout(plan).body
 
         assertTrue(body.contains("branch='dev'"))
         assertTrue(body.contains("git checkout --force --no-track -B \"\$branch\" \"\$remote_ref\""))
@@ -40,16 +41,16 @@ class MaiBotChannelTest {
 
     @Test
     fun `plain update follows the branch the repository is on`() {
-        val body = MaiBotUpdateScripts.fetchAndReset().body
+        val body = MaiBotUpdateScripts.fetchLatest().body
 
         assertTrue(body.contains("branch=\"\$current_branch\""))
         assertFalse(body.contains("branch='"))
-        assertTrue(body.contains("git reset --hard \"\$remote_ref\""))
+        assertTrue(MaiBotUpdateScripts.checkout(plan).body.contains("git reset --hard \"\$remote_ref\""))
     }
 
     @Test
     fun `reset refuses a database downgrade before touching the source`() {
-        val body = MaiBotUpdateScripts.fetchAndReset(MaiBotChannel.Stable.branch).body
+        val body = MaiBotUpdateScripts.preflight(plan).body + MaiBotUpdateScripts.checkout(plan).body
 
         // 先读两边的版本、比较、会降级就 exit 4，之后才是 checkout / reset
         val schema = body.indexOf("MAIDROID_UPDATE_DATABASE_SCHEMA")

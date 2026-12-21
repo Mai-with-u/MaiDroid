@@ -27,7 +27,6 @@ import org.maiwithu.maidroid.maibot.MaiBotProcessSupervisor
 import org.maiwithu.maidroid.maibot.MaiBotScripts
 import org.maiwithu.maidroid.maibot.MaiBotStartupResult
 import org.maiwithu.maidroid.maibot.failure
-import org.maiwithu.maidroid.maibot.maiBotRecentRunOutput
 import org.maiwithu.maidroid.maibot.maiBotStartupVerdict
 import org.maiwithu.maidroid.runtime.ContainerCommandResult
 import org.maiwithu.maidroid.runtime.ContainerCommandRunner
@@ -48,7 +47,6 @@ import org.maiwithu.maidroid.runtime.flushFileSystems
 import org.maiwithu.maidroid.service.MaiBotRuntimeService
 import org.maiwithu.maidroid.service.SetupKeepAlive
 import org.maiwithu.maidroid.settings.AppSettings
-import org.maiwithu.maidroid.terminal.AnsiText
 import org.maiwithu.maidroid.terminal.TerminalLog
 import org.maiwithu.maidroid.webui.MaiBotWebUi
 
@@ -72,7 +70,8 @@ internal class OobeSetupManager(
     private val commandRunner: ContainerCommandRunner,
     private val maiBotProcess: MaiBotProcessSupervisor,
     private val network: NetworkMonitor,
-    private val mirrors: MirrorManager
+    private val mirrors: MirrorManager,
+    private val onRecovery: (String) -> Unit = {}
 ) {
     private companion object {
         const val TAG = "OobeSetupManager"
@@ -103,6 +102,7 @@ internal class OobeSetupManager(
 
     // 这一轮已经因为网络原因自动重试了几次；用户手动重试、某一步成功后清零。
     private var networkAutoRetries = 0
+    private var installRetry: String? = null
 
     // WebUI 是否已经探测成功；只在安装完成时置为 true，用来把 WebUI 卡片显示为完成。
     private var webUiReady = false
@@ -139,6 +139,7 @@ internal class OobeSetupManager(
     private fun startInstallStep(manual: Boolean) {
         if (_state.value.isComplete || settings.setupComplete) return
         if (installJob?.isActive == true) return
+        if (!manual || _state.value.failure != null) installRetry = if (manual) "manual" else "auto"
         cancelAutoRetry(resetCount = manual)
         SetupKeepAlive.hold(appContext)
         installJob = launchStep(onError = { failure -> failInstall(runningInstallTask, failure) }) { runInstall() }
@@ -268,7 +269,15 @@ internal class OobeSetupManager(
                 showContainerProgress(SYSTEM_DEPENDENCY_TASKS, statusText)
                 val result = runCommand(script)
                 if (!result.success) {
-                    failContainer(failureOf(step, result.summary(), result.output))
+                    if (step == FailureStep.ContainerProot && result.exitCode == 182) {
+                        val probe = commandRunner.probeLoader()
+                        val facts = "[PRoot] abi=${android.os.Build.SUPPORTED_ABIS.firstOrNull()} " +
+                            "loader=${paths.prootLoader.canExecute()} rootfs=${paths.rootfsMarker.isFile} " +
+                            "bootstrap=${paths.bootstrapMarker.isFile} probe=$probe"
+                        TerminalLog.append(facts)
+                        failContainer(failureOf(step, "PRoot 加载器退出码: 182，容器未启动，请导出诊断包反馈",
+                            "exit code 182\n$facts"))
+                    } else failContainer(failureOf(step, result.summary(), result.output))
                     return
                 }
             }
@@ -377,12 +386,14 @@ internal class OobeSetupManager(
         showInstallRunning(OobeTaskKind.WebUi, "正在启动 MaiBot...")
         // 起不来时从 MaiBot 最近两次运行的输出里认原因（缺依赖、配置文件写错、端口被占……）
         val startup = startMaiBotAndAwaitWebUi()
-        startup.failure(maiBotRecentRunOutput(TerminalLog.logs.value.map(AnsiText::plain)))?.let { failure ->
+        startup.failure(maiBotProcess.recentOutput())?.let { failure ->
             failInstall(OobeTaskKind.WebUi, failure)
             return
         }
 
         settings.setupComplete = true
+        installRetry?.let(onRecovery)
+        installRetry = null
         webUiReady = true
         networkAutoRetries = 0
         _state.value = _state.value.copy(
@@ -536,8 +547,9 @@ internal class OobeSetupManager(
     // 错误码同时写进终端日志，诊断包靠它找出最近的失败。网络原因的失败排一次自动重试，页脚补一句什么时候重试。
     private fun failContainer(reported: Failure) {
         val failure = withOfflineCause(reported)
-        appendCommandLog(failure.logLine())
         val retryNote = scheduleAutoRetry(failure) { manual -> startContainerStep(manual) }
+        if (retryNote == null) TerminalLog.appendFailure(failure, ::appendCommandLog)
+        else appendCommandLog(failure.logLine())
         val tasks = buildContainerTasks()
         val failedIndex = tasks.indexOfFirst { it.status != OobeTaskStatus.Done }.takeIf { it >= 0 } ?: tasks.lastIndex
         _state.value = _state.value.copy(
@@ -555,8 +567,9 @@ internal class OobeSetupManager(
     // 网络原因的失败同样排一次自动重试。
     private fun failInstall(kind: OobeTaskKind, reported: Failure) {
         val failure = withOfflineCause(reported)
-        appendCommandLog(failure.logLine())
         val retryNote = scheduleAutoRetry(failure) { manual -> startInstallStep(manual) }
+        if (retryNote == null) TerminalLog.appendFailure(failure, ::appendCommandLog)
+        else appendCommandLog(failure.logLine())
         _state.value = _state.value.copy(
             installTasks = buildInstallTasks().map { task ->
                 if (task.kind == kind) task.copy(status = OobeTaskStatus.Failed, statusText = failure.message) else task

@@ -19,11 +19,14 @@ private fun rule(cause: FailureCause, vararg literals: String, extra: List<Regex
 
 private val FAILURE_RULES = listOf(
     rule(FailureCause.DiskFull, "No space left on device", "ENOSPC", "Disk quota exceeded", "存储空间不足"),
-    rule(
-        FailureCause.OutOfMemory, "MemoryError", "Cannot allocate memory", "Out of memory",
-        // 被 OOM killer 结束时，外层 shell 只打印一行 Killed
-        extra = listOf(Regex("""^\s*Killed\s*$""", RegexOption.MULTILINE))
-    ),
+    rule(FailureCause.OutOfMemory, "MemoryError", "Cannot allocate memory", "Out of memory"),
+    // 单独的 Killed 不能推断是谁发出的信号。
+    rule(FailureCause.ProcessKilled, "exit status 137", "命令退出码: 137",
+        extra = listOf(Regex("""^\s*Killed\s*$""", RegexOption.MULTILINE))),
+    rule(FailureCause.AptVerifier, "Unknown error executing apt-key"),
+    rule(FailureCause.RateLimited, "429 Too Many Requests", "HTTP 429"),
+    rule(FailureCause.UvPermission, "Failed to write to the client cache"),
+    rule(FailureCause.UvCopy, "failed to copy file from /root/.cache/uv"),
     rule(FailureCause.UnsupportedCpu, "Exec format error", "cannot execute binary file"),
     // proot ELF loader 无法在兼容沙箱（如纯血鸿蒙卓易通）完成映射时会以固定退出码 182 零输出终止
     rule(FailureCause.ProotLoaderFailed, "命令退出码: 182", "exit code: 182", "exit code 182"),
@@ -31,9 +34,9 @@ private val FAILURE_RULES = listOf(
     rule(FailureCause.MaiBotTooOld, "需要 MaiBot ", "低于最小要求"),
     // MaiBot 启动时发现数据库比代码新会拒绝启动（上游 src/common/database/migrations/bootstrap.py 的报错原文）
     rule(FailureCause.DatabaseDowngrade, "当前数据库版本高于代码内注册的最新迁移版本"),
-    // apt 的 Release 文件“还没生效 / 已经过期”，以及 TLS 证书“还没生效”，都是手机时间偏差太大
+    // 源索引过期也可能是镜像或本地缓存太旧，不能仅凭 invalid since 判定设备时间错误。
     rule(
-        FailureCause.ClockSkew, "is not valid yet", "invalid since", "certificate is not yet valid", "NotValidYet",
+        FailureCause.ClockSkew, "is not valid yet", "certificate is not yet valid", "NotValidYet",
         "CertificateNotYetValidException"
     ),
     rule(
@@ -60,6 +63,7 @@ private val FAILURE_RULES = listOf(
         "502 Bad Gateway", "503 Service Unavailable", "504 Gateway", "HTTP status client error",
         "HTTP status server error"
     ),
+    rule(FailureCause.AptIndexExpired, "is expired (invalid since"),
     rule(FailureCause.AptMirrorSyncing, "Hash Sum mismatch", "File has unexpected size", "Mirror sync in progress"),
     rule(
         FailureCause.AptLocked, "Could not get lock", "Unable to acquire the dpkg frontend lock",
@@ -76,7 +80,8 @@ private val FAILURE_RULES = listOf(
     rule(FailureCause.ConfigSyntax, "TOMLDecodeError", "tomlkit.exceptions", "Invalid TOML"),
     // MaiBot 自己先查端口，被占时报“HTTP 服务器 启动失败: 端口 8001 已被占用”，不再是系统的 EADDRINUSE
     rule(FailureCause.PortInUse, "Address already in use", "[Errno 98]", "EADDRINUSE", "已被占用"),
-    rule(FailureCause.DatabaseLocked, "database is locked")
+    rule(FailureCause.DatabaseLocked, "database is locked"),
+    rule(FailureCause.DpkgFailed, "dpkg: error processing", "Sub-process /usr/bin/dpkg returned an error")
 )
 
 /**

@@ -52,8 +52,8 @@ android {
         applicationId = "org.maiwithu.maidroid"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.5.0"
+        versionCode = 16
+        versionName = "0.5.1"
         buildConfigField("String", "APP_UPDATE_API_URL", "\"$appUpdateApiUrl\"")
         buildConfigField("String", "REMOTE_OPS_BASE_URL", "\"$remoteOpsBaseUrl\"")
         buildConfigField("String", "REMOTE_MANIFEST_FALLBACK_URL", "\"$remoteManifestFallbackUrl\"")

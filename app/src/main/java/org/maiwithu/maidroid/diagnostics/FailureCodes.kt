@@ -19,7 +19,9 @@ internal data class Failure(
     /** 给用户看的一句话，原来界面上显示的失败说明。 */
     val message: String,
     val cause: FailureCause? = null,
-    val remoteHint: FailureHintOverride? = null
+    val remoteHint: FailureHintOverride? = null,
+    // 只保留本任务失败附近的有界输出，展示与指纹不再从共享终端反推。
+    val evidence: List<String> = emptyList()
 ) {
     val code: String get() = cause?.let { "${step.code}/${it.code}" } ?: step.code
 
@@ -41,6 +43,7 @@ internal const val AUTO_FIX_LOG_PREFIX = "[自动修复]"
  * 某些程序（如 proot loader）在出错时会零输出直接退出，把非空的 message 补进匹配文本里才能命中规则。
  */
 internal fun failureOf(step: FailureStep, message: String, output: String = message): Failure {
+    val evidence = commandEvidence(output)
     val diagnosticText = when {
         output.isBlank() -> message
         message.isNotBlank() && !output.contains(message) -> "$output\n$message"
@@ -49,8 +52,10 @@ internal fun failureOf(step: FailureStep, message: String, output: String = mess
     return Failure(
         step = step,
         message = message,
-        cause = diagnoseFailureCause(diagnosticText),
-        remoteHint = diagnoseRemoteFailureHint(step.code, diagnosticText)
+        cause = diagnoseFailureCause(diagnosticText.substringAfterLast(AUTO_FIX_LOG_PREFIX))
+            ?: diagnoseFailureCause(evidence.joinToString("\n").substringAfterLast(AUTO_FIX_LOG_PREFIX)),
+        remoteHint = diagnoseRemoteFailureHint(step.code, diagnosticText),
+        evidence = evidence
     )
 }
 
@@ -168,6 +173,10 @@ internal enum class FailureCause(
         "连接被拒绝、重置或中途断开，多半是网络不稳定。换个网络或过一会儿重试。",
         isNetwork = true
     ),
+    ReleaseInvalid("APP-RELEASE", "发布信息无效", "请更换镜像或稍后再试，若持续出现请反馈。"),
+    RateLimited("NET-429", "下载源限流", "请稍后重试或切换镜像。", isNetwork = true),
+    UvCopy("UV-COPY", "依赖缓存复制失败", "已尝试独立缓存，请检查存储空间并重试。"),
+    UvPermission("UV-PERM", "依赖缓存无法写入", "请检查容器目录权限，再重试安装。"),
     HttpError(
         "NET-HTTP", "下载服务器返回错误",
         "镜像暂时不可用（返回了 403、404 或 5xx），过一会儿重试。",
@@ -175,7 +184,7 @@ internal enum class FailureCause(
     ),
     ClockSkew(
         "TIME-SKEW", "手机时间不对",
-        "证书或软件源签名显示还没生效或已经过期，说明手机时间偏差太大。打开“自动设置时间”后重试。",
+        "证书或软件源索引还没生效。请检查设备日期和时间，打开“自动设置时间”后重试。",
         FailureAction.DateSettings
     ),
     Tls(
@@ -188,6 +197,9 @@ internal enum class FailureCause(
         "手机存储满了。清理出一些空间后重试，设置页的“清理空间”可以删掉 MaiDroid 自己的下载缓存。",
         FailureAction.FreeUpStorage
     ),
+    ProcessKilled("PROC-KILLED", "进程被终止", "进程被强制结束，原因尚不确定。请重试，反复发生时导出诊断包。"),
+    AptVerifier("APT-VERIFY", "软件源签名验证工具执行失败", "无法运行 apt-key，请重新配置容器后重试。请勿跳过签名验证。"),
+    DpkgFailed("APT-DPKG", "系统软件包处理失败", "请重试安装以修复未完成的软件包，若仍失败请导出诊断包。"),
     OutOfMemory(
         "MEM-OOM", "内存不足",
         "进程因为内存不足被结束了。关掉其他占内存的应用后重试，或者重启一下手机。"
@@ -197,13 +209,18 @@ internal enum class FailureCause(
         "MaiDroid 只能在 64 位 ARM（arm64）手机上运行，请确认装的是 arm64 版安装包。"
     ),
     ProotLoaderFailed(
-        "PROOT-182", "当前系统拦截了容器加载器",
-        "proot 容器加载器被系统或兼容容器拦截（退出码 182），无法启动 Debian 环境。这通常发生在纯血鸿蒙（卓易通）或其他非标准安卓兼容环境中，目前仅支持原生安卓设备。"
+        "PROOT-182", "容器启动探测失败",
+        "PRoot 退出码为 182。请重新配置容器，若持续出现请导出诊断包，核对加载器和系统兼容性。"
     ),
     MaiBotTooOld(
         "MB-OLD", "MaiBot 版本过低，适配器无法加载",
         "当前 QQ 适配器要求更新版本的 MaiBot。请先更新 MaiBot 到最新版，再回来重试。",
         FailureAction.MaiBotUpdate
+    ),
+    AptIndexExpired(
+        "APT-EXPIRED", "软件源索引已过期",
+        "请检查设备日期和时间。如果时间正确，请换一个 Debian 软件源或稍后重试。",
+        FailureAction.DateSettings
     ),
     AptMirrorSyncing(
         "APT-HASH", "软件源文件校验没通过",

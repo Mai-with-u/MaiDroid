@@ -12,6 +12,25 @@ class CrashRecorderTest {
     @get:Rule
     val temp = TemporaryFolder()
 
+    @Test fun oomSkipsTerminalAndAnrOnlyKeepsMainFrameNames() {
+        var readTerminal = false
+        val rec = CrashRecorder(temp.root, { "MaiDroid test" }, { readTerminal = true; listOf("private") })
+        val text = rec.record("main", OutOfMemoryError("heap full")).readText()
+        assertTrue(!readTerminal && "private" !in text && "[heap] usedMb=" in text)
+        val trace = """
+            Cmd line: private
+            "main" prio=5 tid=1
+              at android.view.View.draw(View.java:10)
+              at org.maiwithu.maidroid.Main.run(private)
+              lock private
+            "other" prio=2
+              at android.secret.private(Foo.java:1)
+        """.trimIndent()
+        assertEquals(listOf("android.view.View.draw", "org.maiwithu.maidroid.Main.run"),
+            mainThreadFrames(trace.byteInputStream()))
+        assertTrue(mainThreadFrames("no stack".byteInputStream()).isEmpty())
+    }
+
     private var clock = 1_793_536_200_250L
 
     private var systemCrashes = emptyList<SystemCrash>()

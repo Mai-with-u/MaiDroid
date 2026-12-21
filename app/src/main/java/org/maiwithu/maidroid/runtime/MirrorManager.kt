@@ -225,7 +225,20 @@ internal class MirrorManager(
         ensureAutoTested(MirrorCategory.PyPi, allowSpeedTest)
         val ordered = orderedMirrorsFor(MirrorCategory.PyPi, ::orderPyPiMirrors)
         syncContainerMirrorFile(MirrorCategory.PyPi)
-        return ordered
+        if (isManualSelection(MirrorCategory.PyPi)) return ordered
+        // 自动模式以真实下载反馈修正首页测速，失败源仍可作为最后的兜底。
+        return withContext(ioDispatcher) {
+            val now = System.currentTimeMillis()
+            ordered.sortedBy { mirror ->
+                val file = File(rootfsDir, "root/.maidroid/pypi-health/${mirror.indexUrl.hashCode()}")
+                if (now - file.lastModified() !in 0L..900_000L) 0 else
+                    when (runCatching { file.bufferedReader().use { it.readLine() } }.getOrNull()) {
+                        "limited" -> 1
+                        "ok" -> -1
+                        else -> 0
+                    }
+            }
+        }
     }
 
     /** 把最新的 APT 或 PyPI 首选镜像原子同步进已解包的容器配置文件；加按分类互斥锁防止并发写临时文件互踩。 */

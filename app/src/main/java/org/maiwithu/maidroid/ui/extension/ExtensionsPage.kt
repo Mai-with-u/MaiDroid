@@ -140,6 +140,7 @@ internal fun extensionsHeaderSubtitle(
  */
 @Composable
 internal fun ExtensionsPage(
+    onPetSettingsOpened: (() -> Unit)?,
     webUiOnline: Boolean,
     permissionState: PermissionState,
     permissionActions: PermissionActions,
@@ -154,6 +155,13 @@ internal fun ExtensionsPage(
     var pendingStartAfterOverlay by rememberSaveable { mutableStateOf(false) }
     var showLoginDialog by rememberSaveable { mutableStateOf(false) }
     var selectedDetail by rememberSaveable { mutableStateOf<ExtensionId?>(null) }
+
+    LaunchedEffect(onPetSettingsOpened != null) {
+        if (onPetSettingsOpened != null) {
+            selectedDetail = ExtensionId.DesktopPet
+            onPetSettingsOpened()
+        }
+    }
 
     // 进入页面与系统返回前台时重新检查容器前端目录，确保本机 MaiBot 升级后状态指示立即同步。
     LaunchedEffect(desktopPet) {

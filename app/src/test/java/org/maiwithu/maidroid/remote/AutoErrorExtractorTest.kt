@@ -10,6 +10,88 @@ import org.maiwithu.maidroid.diagnostics.FailureStep
 import org.maiwithu.maidroid.diagnostics.LogRedactor
 
 class AutoErrorExtractorTest {
+    @Test
+    fun commandFailureDoesNotInheritBackgroundTitlesOrFingerprints() {
+        for (step in listOf(FailureStep.AppUpdateCheck, FailureStep.SshStart, FailureStep.UpdatePrecheck)) {
+            val message = if (step == FailureStep.SshStart) "sshd 意外退出，退出码 137" else "版本检查失败"
+            fun draft(line: String) = AutoErrorExtractor.buildInstallDraft(
+                step, null, message, listOf(line), true, testRedactor()
+            )
+            val clean = draft("")
+            for (line in listOf("[NapCat] [error] Worker failed", "[SnowLuma] INFO warmup errors=0",
+                "[ContainerSSH] send_error: Broken pipe")) {
+                val noisy = draft(line)
+                assertEquals(clean.fingerprint, noisy.fingerprint)
+                assertEquals(clean.title, noisy.title)
+                assertTrue(message in noisy.title)
+                assertFalse(noisy.contextText.contains(line))
+            }
+        }
+    }
+
+    @Test fun longPackageOutputPreservesRootCauseAndFinalSummary() {
+        val progress = (1..600).joinToString("\n") { "Unpacking $it " + "x".repeat(360) }
+        val failure = org.maiwithu.maidroid.diagnostics.failureOf(FailureStep.SnowLumaInstall,
+            "安装失败", "dpkg: error processing archive example.deb\nbad archive\n$progress\ninstall failed")
+        val draft = AutoErrorExtractor.buildInstallDraft(failure.step, failure.cause, failure.message,
+            failure.evidence, true, testRedactor())
+        assertEquals(FailureCause.DpkgFailed, failure.cause)
+        assertTrue(draft.contextText.length <= 10000)
+        assertTrue("bad archive" in draft.contextText)
+        assertTrue("install failed" in draft.contextText)
+    }
+
+    @Test fun localConfigurationOnlyCountsAsTelemetry() {
+        for ((step, reason) in listOf(
+            FailureStep.UpdatePrecheck to "MaiBot 目录缺少 Git 信息，请恢复官方安装",
+            FailureStep.SnowLumaInstall to "SnowLuma 发行包内容不完整，请重新选择",
+            FailureStep.MaiBotCrash to "WebUI 监听地址无法解析，请检查配置",
+            FailureStep.SnowLumaAdapterConfig to "请在 WebUI 机器人管理页创建或启动 Bot，生成配置后将自动继续"
+        )) assertNull(AutoErrorExtractor.classifyForAutoReport(step, null, reason))
+    }
+
+
+    @Test
+    fun sshExitAndCopyFailuresIgnoreRandomPathsAndRedactWebSessions() {
+        fun draft(code: FailureStep, cause: FailureCause?, line: String) =
+            AutoErrorExtractor.buildInstallDraft(code, cause, line, listOf(line), true, testRedactor())
+        for ((step, cause) in listOf(FailureStep.SshStart to null, FailureStep.UvSync to FailureCause.UvCopy)) {
+            val a = draft(step, cause, "sshd 意外退出，退出码 137 failed /tmp/foo session=abc123-session")
+            val b = draft(step, cause, "sshd 意外退出，退出码 137 failed /tmp/bar session_id=other-session")
+            assertEquals(a.fingerprint, b.fingerprint)
+            assertFalse(a.message.contains("abc123-session"))
+            assertFalse(b.message.contains("other-session"))
+        }
+        assertFalse(testRedactor().redact("https://user:private@example.org").contains("private"))
+    }
+
+    @Test
+    fun runtimeFactsOnlyExposeBuiltInLabelsAndValidatedVersions() {
+        val dir = java.nio.file.Files.createTempDirectory("facts").toFile()
+        try {
+            val paths = org.maiwithu.maidroid.runtime.RuntimePaths(dir, dir)
+            val facts = runtimeFacts(paths, listOf(
+                "[uv] sync version=uv 0.13.0", "[uv] source=3",
+                "[自动修复] 独立缓存重试", "[uv] source=https://private.example"
+            ), false)
+            val evidence = runtimeFacts(paths, listOf(
+                "[进程] seconds=4 children=23 exit=137",
+                "[PRoot] abi=arm64-v8a loader=true rootfs=true bootstrap=true probe=182",
+                "[heap] usedMb=503 maxMb=512 logChars=35000 lines=400 webUi=paused trim=10"
+            ), true)
+            assertEquals("task", evidence["source"])
+            assertEquals("137", evidence["exit"])
+            assertEquals("182", evidence["probe"])
+            assertEquals("paused", evidence["webUi"])
+            assertEquals("custom", facts["mirror"])
+            assertEquals("0.13.0", facts["uv"])
+            assertEquals("setup", facts["phase"])
+            assertEquals("yes", facts["freshCache"])
+            assertFalse(facts.toString().contains("private"))
+        } finally {
+            dir.delete()
+        }
+    }
 
     private fun testRedactor(): LogRedactor = LogRedactor(
         listOf(

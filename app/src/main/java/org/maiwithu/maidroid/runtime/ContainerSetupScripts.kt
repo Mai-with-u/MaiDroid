@@ -55,7 +55,7 @@ internal object ContainerSetupScripts {
 
     /**
      * 把 apt 源换成首选镜像（自动测速最快源或用户指定/自定义源）：备份原 sources.list（只备份一次）->
-     * 停用 sources.list.d 里的其他源 -> 写入新源和重试配置 -> 清空旧的索引缓存。
+     * 停用 sources.list.d 里的其他源 -> 写入新源和重试配置 -> 确保索引目录可用。
      * 首选镜像下载不下来时，下一步 installSystemDependencies 会按有序列表自动换源重试。
      */
     fun configureAptMirror(mirrors: List<AptMirror> = AptMirrors.ALL): ContainerScript {
@@ -80,6 +80,12 @@ internal object ContainerSetupScripts {
                 maidroid_apt_write_sources ${shellQuote(primary.baseUrl)}
                 maidroid_apt_write_network_conf
                 maidroid_apt_reset_lists
+                # 兼容旧版已解包、卡在容器配置的安装。只让索引头重新请求，保留锁、断点和包。
+                # 重试或中断后可重复执行。正常运行和后续装包仍走 APT 的条件请求。
+                for release in /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Release; do
+                    [ -f "${'$'}release" ] && [ ! -L "${'$'}release" ] || continue
+                    touch -c -m -d @0 "${'$'}release"
+                done
                 """.trimIndent()
             ).joinToString("\n")
         )
@@ -97,11 +103,6 @@ internal object ContainerSetupScripts {
                 AptMirrors.shellFunctions(effective),
                 """
                 export DEBIAN_FRONTEND=noninteractive
-                # OOBE 期间没有前台服务，装到一半时切到后台、划掉应用都会让系统结束进程，留下 dpkg 半装状态；
-                # 不先收拾，之后每次 apt-get install 都报 dpkg was interrupted，点多少次“重新配置”都过不去。
-                if ! dpkg --configure -a; then
-                    printf "[apt] dpkg --configure -a failed, apt-get -f install will try to repair\n"
-                fi
                 # apt-get update 有源下载失败时只打 W: 警告、照样返回 0，真正的网络错误会被吞掉，
                 # 后面只剩一句 Unable to locate package；maidroid_apt_install 里用 --error-on=any 让它如实失败。
                 if ! maidroid_apt_install git ca-certificates curl; then

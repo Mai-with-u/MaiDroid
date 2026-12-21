@@ -63,7 +63,6 @@ import kotlinx.coroutines.withContext
 import org.maiwithu.maidroid.appDependencies
 import org.maiwithu.maidroid.isSystemDarkMode
 import org.maiwithu.maidroid.settings.resolveUseDarkTheme
-import org.maiwithu.maidroid.terminal.AnsiText
 import org.maiwithu.maidroid.terminal.TerminalLog
 import org.maiwithu.maidroid.ui.component.LiquidButton
 import org.maiwithu.maidroid.ui.component.LiquidButtonStyle
@@ -375,7 +374,7 @@ internal fun WebUiTabPage(
             val requestToken = state.reloadToken
             val paths = context.appDependencies.runtimePaths
             val computed = withContext(Dispatchers.IO) {
-                val logs = TerminalLog.logs.value.map(AnsiText::plain).ifEmpty { terminalLogs }
+                val logs = TerminalLog.logs.value.ifEmpty { terminalLogs }
                 MaiBotWebUi.launchUrl(paths = paths, terminalLogs = logs, baseUrl = url)
             }
             resolvedLaunch = requestToken to computed
